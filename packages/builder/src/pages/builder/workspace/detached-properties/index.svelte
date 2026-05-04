@@ -67,18 +67,20 @@
   let showAddComponentPanel = false
   let propertiesPaneWidth = 0
   let storageAppId: string | undefined
-  let storageScreenId: string | undefined
 
   const getStorageKey = () => {
-    if (!storageAppId || !storageScreenId) return null
-    return `budibase.detached.sync.${storageAppId}.${storageScreenId}`
+    // Use current screenId (reactive) instead of initial, so screen changes
+    // in the detached window don't cause storage sync misses
+    const currentScreenId = $selectedScreen?._id
+    if (!storageAppId || !currentScreenId) return null
+    return `budibase.detached.sync.${storageAppId}.${currentScreenId}`
   }
 
   onMount(async () => {
     const params = new URLSearchParams(window.location.search)
     storageAppId = params.get("appId") || ""
     const urlComponentId = params.get("componentId")
-    storageScreenId = params.get("screenId") || ""
+    const urlScreenId = params.get("screenId")
     const urlWorkspaceAppId = params.get("workspaceAppId")
     const panelsParam = params.get("panels")
 
@@ -102,8 +104,8 @@
       if (urlWorkspaceAppId) {
         workspaceAppStore.select(urlWorkspaceAppId)
       }
-      if (storageScreenId) {
-        screenStore.select(storageScreenId)
+      if (urlScreenId) {
+        screenStore.select(urlScreenId)
       }
       if (urlComponentId) {
         componentId = urlComponentId
