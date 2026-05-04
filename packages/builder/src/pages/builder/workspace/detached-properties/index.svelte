@@ -219,13 +219,14 @@
       storageHandler = (ev: StorageEvent) => {
         // Extract appId from storage key to validate it's for this app
         const keyPrefix = `budibase.detached.sync.${storageAppId}.`
-        if (!storageAppId || !ev.key?.startsWith(keyPrefix) || !ev.newValue) return
+        if (!storageAppId || !ev.key?.startsWith(keyPrefix) || !ev.newValue)
+          return
         try {
           const parsed = JSON.parse(ev.newValue)
           // Validate the key matches the app and screen from the payload
           const expectedKey = `budibase.detached.sync.${storageAppId}.${parsed.screenId}`
           if (ev.key !== expectedKey) return
-          
+
           if (parsed.componentId) {
             componentId = parsed.componentId
             // Selection triggered by another window; suppress outgoing notify
