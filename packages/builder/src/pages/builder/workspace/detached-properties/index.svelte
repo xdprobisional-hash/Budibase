@@ -66,32 +66,19 @@
   let windowWidth = window.innerWidth
   let showAddComponentPanel = false
   let propertiesPaneWidth = 0
+  let storageAppId: string | undefined
+  let storageScreenId: string | undefined
 
-  const ensurePropertiesPanelForComponent = (
-    cmpId: string | undefined,
-    scrId: string | undefined
-  ) => {
-    if (!cmpId) return
-    const relevantScreenId = scrId || cmpId?.split("-")[0]
-    const isScreenComp =
-      cmpId === `${relevantScreenId}-screen` ||
-      cmpId === `${relevantScreenId}-screen-explicit`
-    const isNavigationComp = cmpId === `${relevantScreenId}-navigation`
-    if (!isScreenComp && !isNavigationComp && !activePanels.has("properties")) {
-      activePanels.add("properties")
-      detachedPanelsStore.set(new Set(activePanels))
-    }
-    if (isNavigationComp && !activePanels.has("properties")) {
-      activePanels.add("properties")
-      detachedPanelsStore.set(new Set(activePanels))
-    }
+  const getStorageKey = () => {
+    if (!storageAppId || !storageScreenId) return null
+    return `budibase.detached.sync.${storageAppId}.${storageScreenId}`
   }
 
   onMount(async () => {
     const params = new URLSearchParams(window.location.search)
-    const appId = params.get("appId")
+    storageAppId = params.get("appId") || ""
     const urlComponentId = params.get("componentId")
-    const urlScreenId = params.get("screenId")
+    storageScreenId = params.get("screenId") || ""
     const urlWorkspaceAppId = params.get("workspaceAppId")
     const panelsParam = params.get("panels")
 
@@ -100,7 +87,7 @@
       detachedPanelsStore.set(new Set(activePanels))
     }
 
-    if (!appId) {
+    if (!storageAppId) {
       initError = "No app ID provided"
       isInitializing = false
       return
@@ -108,15 +95,15 @@
 
     try {
       reset()
-      appStore.update(state => ({ ...state, appId }))
-      const pkg = await API.fetchAppPackage(appId)
+      appStore.update(state => ({ ...state, appId: storageAppId }))
+      const pkg = await API.fetchAppPackage(storageAppId!)
       await initialise(pkg)
 
       if (urlWorkspaceAppId) {
         workspaceAppStore.select(urlWorkspaceAppId)
       }
-      if (urlScreenId) {
-        screenStore.select(urlScreenId)
+      if (storageScreenId) {
+        screenStore.select(storageScreenId)
       }
       if (urlComponentId) {
         componentId = urlComponentId
@@ -144,6 +131,8 @@
       // Relay component selections back to the parent window
       // Use a suppress flag to avoid echoing programmatic updates that came from the parent
       componentUnsubscribe = componentStore.subscribe(state => {
+        // Keep local componentId in sync with store to prevent stale derivations
+        componentId = state.selectedComponentId
         if (suppressOutgoingComponentNotify) {
           suppressOutgoingComponentNotify = false
           return
@@ -170,7 +159,6 @@
             // Prevent echoing this programmatic update back to the parent
             suppressOutgoingComponentNotify = true
             componentStore.select(msgCId)
-            ensurePropertiesPanelForComponent(msgCId, msgSId)
           }
           if (msgSId) {
             screenStore.select(msgSId)
@@ -205,22 +193,21 @@
 
       // Apply any recent sync that might have been written by the parent (resilient fallback)
       try {
-        const raw = localStorage.getItem("budibase.detached.sync")
-        if (raw) {
-          const parsed = JSON.parse(raw)
-          if (parsed.componentId) {
-            componentId = parsed.componentId
-            // This selection originates from storage (parent wrote it). Suppress
-            // outgoing notifications to avoid creating a message loop.
-            suppressOutgoingComponentNotify = true
-            componentStore.select(parsed.componentId)
-            ensurePropertiesPanelForComponent(
-              parsed.componentId,
-              parsed.screenId
-            )
-          }
-          if (parsed.screenId) {
-            screenStore.select(parsed.screenId)
+        const storageKey = getStorageKey()
+        if (storageKey) {
+          const raw = localStorage.getItem(storageKey)
+          if (raw) {
+            const parsed = JSON.parse(raw)
+            if (parsed.componentId) {
+              componentId = parsed.componentId
+              // This selection originates from storage (parent wrote it). Suppress
+              // outgoing notifications to avoid creating a message loop.
+              suppressOutgoingComponentNotify = true
+              componentStore.select(parsed.componentId)
+            }
+            if (parsed.screenId) {
+              screenStore.select(parsed.screenId)
+            }
           }
         }
       } catch (err) {
@@ -229,7 +216,8 @@
 
       // Listen for cross-window storage updates as a robust fallback
       storageHandler = (ev: StorageEvent) => {
-        if (ev.key !== "budibase.detached.sync" || !ev.newValue) return
+        const storageKey = getStorageKey()
+        if (!storageKey || ev.key !== storageKey || !ev.newValue) return
         try {
           const parsed = JSON.parse(ev.newValue)
           if (parsed.componentId) {
@@ -238,10 +226,6 @@
             // to avoid immediate echoing back to the origin.
             suppressOutgoingComponentNotify = true
             componentStore.select(parsed.componentId)
-            ensurePropertiesPanelForComponent(
-              parsed.componentId,
-              parsed.screenId
-            )
           }
           if (parsed.screenId) {
             screenStore.select(parsed.screenId)

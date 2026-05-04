@@ -56,6 +56,13 @@
   const detachedWindowStore = writable<Window | null>(null)
   const detachedPanelsStore = writable<Set<string>>(new Set())
 
+  const getStorageKey = (screenId: string | undefined) => {
+    if (!screenId) return null
+    const appId = get(appStore).appId
+    if (!appId) return null
+    return `budibase.detached.sync.${appId}.${screenId}`
+  }
+
   const handleDetachedMessage = (e: MessageEvent) => {
     if (e.origin !== window.location.origin) return
     if (e.data.type === "DETACHED_PANEL_READY") {
@@ -75,14 +82,17 @@
       notifyDetachedPanel(newWindow, payload)
       // Also write to localStorage as a resilient fallback for detached windows that miss postMessage
       try {
-        localStorage.setItem(
-          "budibase.detached.sync",
-          JSON.stringify({
-            componentId: payload.componentId,
-            screenId: payload.screenId,
-            ts: Date.now(),
-          })
-        )
+        const storageKey = getStorageKey(payload.screenId)
+        if (storageKey) {
+          localStorage.setItem(
+            storageKey,
+            JSON.stringify({
+              componentId: payload.componentId,
+              screenId: payload.screenId,
+              ts: Date.now(),
+            })
+          )
+        }
       } catch (err) {
         // ignore storage errors
       }
@@ -129,14 +139,17 @@
 
     notifyDetachedPanel($detachedWindowStore, payload)
     try {
-      localStorage.setItem(
-        "budibase.detached.sync",
-        JSON.stringify({
-          componentId: payload.componentId,
-          screenId: payload.screenId,
-          ts: Date.now(),
-        })
-      )
+      const storageKey = getStorageKey(payload.screenId)
+      if (storageKey) {
+        localStorage.setItem(
+          storageKey,
+          JSON.stringify({
+            componentId: payload.componentId,
+            screenId: payload.screenId,
+            ts: Date.now(),
+          })
+        )
+      }
     } catch (err) {
       // ignore storage errors
     }
@@ -161,14 +174,17 @@
       }
       notifyDetachedPanel(currentDetachedWindow, payload)
       try {
-        localStorage.setItem(
-          "budibase.detached.sync",
-          JSON.stringify({
-            componentId: payload.componentId,
-            screenId: payload.screenId,
-            ts: Date.now(),
-          })
-        )
+        const storageKey = getStorageKey(payload.screenId)
+        if (storageKey) {
+          localStorage.setItem(
+            storageKey,
+            JSON.stringify({
+              componentId: payload.componentId,
+              screenId: payload.screenId,
+              ts: Date.now(),
+            })
+          )
+        }
       } catch (err) {
         // ignore
       }
