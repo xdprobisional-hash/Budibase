@@ -68,12 +68,11 @@
   let propertiesPaneWidth = 0
   let storageAppId: string | undefined
 
-  const getStorageKey = () => {
-    // Use current screenId (reactive) instead of initial, so screen changes
-    // in the detached window don't cause storage sync misses
-    const currentScreenId = $selectedScreen?._id
-    if (!storageAppId || !currentScreenId) return null
-    return `budibase.detached.sync.${storageAppId}.${currentScreenId}`
+  const getStorageKey = (screenId?: string) => {
+    // Use provided screenId, or current selected screen for reactive updates
+    const sid = screenId ?? $selectedScreen?._id
+    if (!storageAppId || !sid) return null
+    return `budibase.detached.sync.${storageAppId}.${sid}`
   }
 
   onMount(async () => {
@@ -195,7 +194,7 @@
 
       // Apply any recent sync that might have been written by the parent (resilient fallback)
       try {
-        const storageKey = getStorageKey()
+        const storageKey = getStorageKey(urlScreenId)
         if (storageKey) {
           const raw = localStorage.getItem(storageKey)
           if (raw) {
@@ -218,10 +217,15 @@
 
       // Listen for cross-window storage updates as a robust fallback
       storageHandler = (ev: StorageEvent) => {
-        const storageKey = getStorageKey()
-        if (!storageKey || ev.key !== storageKey || !ev.newValue) return
+        // Extract appId from storage key to validate it's for this app
+        const keyPrefix = `budibase.detached.sync.${storageAppId}.`
+        if (!storageAppId || !ev.key?.startsWith(keyPrefix) || !ev.newValue) return
         try {
           const parsed = JSON.parse(ev.newValue)
+          // Validate the key matches the app and screen from the payload
+          const expectedKey = `budibase.detached.sync.${storageAppId}.${parsed.screenId}`
+          if (ev.key !== expectedKey) return
+          
           if (parsed.componentId) {
             componentId = parsed.componentId
             // Selection triggered by another window; suppress outgoing notify
