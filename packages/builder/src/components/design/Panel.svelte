@@ -98,7 +98,10 @@
         </span>
       {/if}
       {#if showCloseButton}
-        <span class="icon-rotated-close">
+        <span
+          class="icon-button"
+          class:icon-rotated-close={closeButtonIcon === "Close"}
+        >
           <Icon
             name={closeButtonIcon}
             hoverable

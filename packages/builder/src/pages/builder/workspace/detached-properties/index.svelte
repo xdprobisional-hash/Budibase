@@ -67,6 +67,26 @@
   let showAddComponentPanel = false
   let propertiesPaneWidth = 0
 
+  const ensurePropertiesPanelForComponent = (
+    cmpId: string | undefined,
+    scrId: string | undefined
+  ) => {
+    if (!cmpId) return
+    const relevantScreenId = scrId || cmpId?.split("-")[0]
+    const isScreenComp =
+      cmpId === `${relevantScreenId}-screen` ||
+      cmpId === `${relevantScreenId}-screen-explicit`
+    const isNavigationComp = cmpId === `${relevantScreenId}-navigation`
+    if (!isScreenComp && !isNavigationComp && !activePanels.has("properties")) {
+      activePanels.add("properties")
+      detachedPanelsStore.set(new Set(activePanels))
+    }
+    if (isNavigationComp && !activePanels.has("properties")) {
+      activePanels.add("properties")
+      detachedPanelsStore.set(new Set(activePanels))
+    }
+  }
+
   onMount(async () => {
     const params = new URLSearchParams(window.location.search)
     const appId = params.get("appId")
@@ -150,29 +170,7 @@
             // Prevent echoing this programmatic update back to the parent
             suppressOutgoingComponentNotify = true
             componentStore.select(msgCId)
-
-            // If the incoming component is not a screen and the properties panel
-            // is not currently active in this detached window, enable it so the
-            // user can see properties even when only one panel was previously popped out.
-            const relevantScreenId = msgSId || componentId?.split("-")[0]
-            const isScreenComp =
-              componentId === `${relevantScreenId}-screen` ||
-              componentId === `${relevantScreenId}-screen-explicit`
-            const isNavigationComp =
-              componentId === `${relevantScreenId}-navigation`
-            if (
-              !isScreenComp &&
-              !isNavigationComp &&
-              !activePanels.has("properties")
-            ) {
-              activePanels.add("properties")
-              detachedPanelsStore.set(new Set(activePanels))
-            }
-            // Also if it's a navigation component, ensure properties panel is shown
-            if (isNavigationComp && !activePanels.has("properties")) {
-              activePanels.add("properties")
-              detachedPanelsStore.set(new Set(activePanels))
-            }
+            ensurePropertiesPanelForComponent(msgCId, msgSId)
           }
           if (msgSId) {
             screenStore.select(msgSId)
@@ -216,26 +214,10 @@
             // outgoing notifications to avoid creating a message loop.
             suppressOutgoingComponentNotify = true
             componentStore.select(parsed.componentId)
-            // If this payload indicates a component/navigation, ensure properties pane
-            const relevantScreenId =
-              parsed.screenId || componentId?.split("-")[0]
-            const isScreenComp =
-              componentId === `${relevantScreenId}-screen` ||
-              componentId === `${relevantScreenId}-screen-explicit`
-            const isNavigationComp =
-              componentId === `${relevantScreenId}-navigation`
-            if (
-              !isScreenComp &&
-              !isNavigationComp &&
-              !activePanels.has("properties")
-            ) {
-              activePanels.add("properties")
-              detachedPanelsStore.set(new Set(activePanels))
-            }
-            if (isNavigationComp && !activePanels.has("properties")) {
-              activePanels.add("properties")
-              detachedPanelsStore.set(new Set(activePanels))
-            }
+            ensurePropertiesPanelForComponent(
+              parsed.componentId,
+              parsed.screenId
+            )
           }
           if (parsed.screenId) {
             screenStore.select(parsed.screenId)
@@ -256,25 +238,10 @@
             // to avoid immediate echoing back to the origin.
             suppressOutgoingComponentNotify = true
             componentStore.select(parsed.componentId)
-            const relevantScreenId =
-              parsed.screenId || componentId?.split("-")[0]
-            const isScreenComp =
-              componentId === `${relevantScreenId}-screen` ||
-              componentId === `${relevantScreenId}-screen-explicit`
-            const isNavigationComp =
-              componentId === `${relevantScreenId}-navigation`
-            if (
-              !isScreenComp &&
-              !isNavigationComp &&
-              !activePanels.has("properties")
-            ) {
-              activePanels.add("properties")
-              detachedPanelsStore.set(new Set(activePanels))
-            }
-            if (isNavigationComp && !activePanels.has("properties")) {
-              activePanels.add("properties")
-              detachedPanelsStore.set(new Set(activePanels))
-            }
+            ensurePropertiesPanelForComponent(
+              parsed.componentId,
+              parsed.screenId
+            )
           }
           if (parsed.screenId) {
             screenStore.select(parsed.screenId)
