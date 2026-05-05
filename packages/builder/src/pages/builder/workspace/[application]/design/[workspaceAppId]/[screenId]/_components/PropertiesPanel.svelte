@@ -12,8 +12,7 @@
   const DEFAULT_PANEL_WIDTH = 280
   const MIN_PANEL_WIDTH = 240
   const CLOSE_DURATION_MS = 320
-  const OPEN_TRANSITION = "max-width 320ms ease-out"
-  const CLOSE_TRANSITION = "max-width 320ms ease-in"
+  const PANEL_TRANSITION = "max-width 320ms ease-in-out"
 
   let pinned = (() => {
     const saved = localStorage.getItem(STORAGE_KEY)
@@ -62,7 +61,7 @@
   $: open = pinned || hovered || (active && !manuallyClosed)
   $: isPopped = propertiesIsPopped
   $: showPanel = open && !isPopped
-  $: panelTransition = showPanel ? OPEN_TRANSITION : CLOSE_TRANSITION
+  $: panelTransition = PANEL_TRANSITION
 
   $: {
     if (previousShowPanel === undefined) {
@@ -148,7 +147,7 @@
 >
   <button
     class="reopen-btn"
-    class:hidden={showPanel || isClosing || isPopped}
+    class:hidden={pinned || isClosing || isPopped}
     on:click={toggle}
     title="Pin panel open"
   >
@@ -189,6 +188,7 @@
 
 <style>
   .wrapper {
+    position: relative;
     display: flex;
     flex-direction: row;
     align-items: stretch;
@@ -210,9 +210,6 @@
     transition: var(--panel-transition);
     will-change: max-width;
     contain: layout paint;
-  }
-  .panel:not(.pinned).hovered {
-    transition: none;
   }
   .panel.resizing {
     transition: none;
@@ -251,9 +248,8 @@
     width: 0;
     padding: 0;
     border: none;
-  }
-  .reopen-btn:not(.hidden):hover {
-    background: var(--spectrum-global-color-gray-200);
+    opacity: 0;
+    pointer-events: none;
   }
   .reopen-label {
     writing-mode: vertical-rl;

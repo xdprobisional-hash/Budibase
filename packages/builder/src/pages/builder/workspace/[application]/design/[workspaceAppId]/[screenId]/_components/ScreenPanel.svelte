@@ -9,8 +9,7 @@
   const STORAGE_KEY = "design-screens-panel-pinned"
   const PANEL_WIDTH_KEY = "design-screens-panel-width"
   const CLOSE_DURATION_MS = 320
-  const OPEN_TRANSITION = "max-width 320ms ease-out"
-  const CLOSE_TRANSITION = "max-width 320ms ease-in"
+  const PANEL_TRANSITION = "max-width 320ms ease-in-out"
 
   let pinned = (() => {
     const saved = localStorage.getItem(STORAGE_KEY)
@@ -35,7 +34,7 @@
 
   $: open = pinned || hovered
   $: showPanel = open && !screensIsPopped
-  $: panelTransition = showPanel ? OPEN_TRANSITION : CLOSE_TRANSITION
+  $: panelTransition = PANEL_TRANSITION
 
   $: {
     if (previousShowPanel === undefined) {
@@ -89,21 +88,6 @@
     hovered = false
   }}
 >
-  <button
-    class="reopen-btn"
-    class:hidden={showPanel || isClosing || screensIsPopped}
-    on:click={toggle}
-    title="Pin panel open"
-  >
-    <span class="icon-rotated" aria-hidden="true">
-      <Icon
-        name="sidebar-simple"
-        size="M"
-        color="var(--spectrum-global-color-gray-700)"
-      />
-    </span>
-    <span class="reopen-label">Screens</span>
-  </button>
   <div
     class="panel"
     class:open={showPanel}
@@ -126,14 +110,46 @@
       <slot />
     </ResizablePanel>
   </div>
+  <div
+    class="hover-hitbox"
+    class:hidden={showPanel || isClosing || screensIsPopped}
+  ></div>
+  <button
+    class="reopen-btn"
+    class:hidden={(showPanel && !hovered) || isClosing || screensIsPopped}
+    on:click={toggle}
+    title="Pin panel open"
+  >
+    <span class="icon-rotated" aria-hidden="true">
+      <Icon
+        name="sidebar-simple"
+        size="M"
+        color="var(--spectrum-global-color-gray-700)"
+      />
+    </span>
+    <span class="reopen-label">Screens</span>
+  </button>
 </div>
 
 <style>
   .wrapper {
+    position: relative;
     display: flex;
     flex-direction: row;
     align-items: stretch;
     height: 100%;
+  }
+  .hover-hitbox {
+    position: absolute;
+    top: 0;
+    right: 0;
+    width: 14px;
+    height: 100%;
+    background: transparent;
+    transform: translateX(100%);
+  }
+  .hover-hitbox.hidden {
+    display: none;
   }
   .panel {
     display: flex;
@@ -145,9 +161,6 @@
     transition: var(--panel-transition);
     will-change: max-width;
     contain: layout paint;
-  }
-  .panel:not(.pinned).hovered {
-    transition: none;
   }
   .panel.resizing {
     transition: none;
@@ -162,6 +175,7 @@
   .panel.open {
     max-width: var(--open-width, 310px);
     border-right: 1px solid var(--spectrum-global-color-gray-200);
+    border-left: 1px solid var(--spectrum-global-color-gray-200);
   }
   .reopen-btn {
     flex: 0 0 36px;
@@ -172,6 +186,7 @@
     align-items: center;
     padding-top: 12px;
     border: none;
+    border-left: 1px solid var(--spectrum-global-color-gray-200);
     border-right: 1px solid var(--spectrum-global-color-gray-200);
     background: var(--background-alt);
     cursor: pointer;
@@ -188,10 +203,6 @@
     border: none;
     opacity: 0;
     pointer-events: none;
-    transition: none;
-  }
-  .reopen-btn:not(.hidden):hover {
-    background: var(--spectrum-global-color-gray-200);
   }
   .reopen-label {
     writing-mode: vertical-rl;
@@ -204,11 +215,10 @@
     letter-spacing: 1px;
     margin-top: 6px;
   }
-  /* Mirror the reopen icon horizontally and rotate for vertical layout. */
+  /* Keep the icon orientation natural for the right-side rail. */
   .icon-rotated {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    transform: scaleX(-1) rotate(180deg);
   }
 </style>
