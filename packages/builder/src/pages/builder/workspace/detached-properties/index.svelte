@@ -36,7 +36,15 @@
   })
 
   // Properties panel contexts
-  setContext("togglePropertiesPanel", () => {})
+  setContext("togglePropertiesPanel", () => {
+    // Toggle properties panel visibility in this window
+    if (activePanels.has("properties")) {
+      activePanels.delete("properties")
+    } else {
+      activePanels.add("properties")
+    }
+    detachedPanelsStore.set(new Set(activePanels))
+  })
   setContext("propertiesPanelPinned", writable(true))
   setContext("isPanelPopped", writable(true))
   setContext("popInPanel", () => {

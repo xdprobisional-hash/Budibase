@@ -22,7 +22,9 @@
   let panelWidth = (() => {
     const saved = localStorage.getItem(PANEL_WIDTH_KEY)
     const parsed = saved ? parseInt(saved, 10) : NaN
-    return Number.isFinite(parsed) ? parsed : 310
+    const value = Number.isFinite(parsed) ? parsed : 310
+    // Clamp to minimum width to prevent collapsing from invalid stored values
+    return Math.max(value, 260)
   })()
 
   const pinnedStore = writable(true)

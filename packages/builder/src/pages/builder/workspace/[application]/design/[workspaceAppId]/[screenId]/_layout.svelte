@@ -122,6 +122,11 @@
       }
     } else if (e.data.type === "TOGGLE_ADD_SCREEN") {
       window.dispatchEvent(new Event("open-new-screen-modal"))
+    } else if (e.data.type === "COMPONENT_SETTING_UPDATED") {
+      // Apply component setting updates from detached panel back to the store
+      if (e.data.componentId && e.data.key && e.data.value !== undefined) {
+        componentStore.updateSetting(e.data.key, e.data.value)
+      }
     }
   }
 
