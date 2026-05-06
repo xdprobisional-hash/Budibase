@@ -1,56 +1,39 @@
-import { context, db, docIds, HTTPError } from "@budibase/backend-core"
+import { context, docIds, HTTPError, locks } from "@budibase/backend-core"
+import { matchesConfiguredPatterns } from "@budibase/shared-core"
 import {
   type Agent,
+  type AgentKnowledgeSourceFilterConfig,
   type AgentKnowledgeSourceSyncState,
   AgentKnowledgeSourceSyncRunStatus,
   AgentKnowledgeSourceType,
+  LockName,
+  LockType,
   type AgentKnowledgeSource,
   DocumentType,
   type FetchAgentKnowledgeSourceEntriesResponse,
-  type FetchAgentKnowledgeSourceOptionsResponse,
   isKnowledgeFileSupported,
   type KnowledgeSourceEntry,
+  type KnowledgeSourceSyncRun,
   type SyncAgentKnowledgeSourcesResponse,
   KnowledgeBaseFileSourceType,
+  KnowledgeBaseFileStatus,
 } from "@budibase/types"
-import { agents as agentsSdk, knowledgeBase as knowledgeBaseSdk } from ".."
 import {
-  fetchSharePointSitesByConnection,
+  agents as agentsSdk,
+  knowledgeBase as knowledgeBaseSdk,
+} from "../../.."
+import * as knowledgeSourcesSdk from "../../../knowledgeSources"
+import {
+  collectSharePointFilesRecursive,
+  downloadSharePointFileBuffer,
   getSharePointBearerToken,
-  hasSharePointConnection,
-  isAllowedSharePointNextLink,
-  sharePointConnectionCacheKey,
-} from "../sharepoint"
+  listSharePointDrives,
+} from "../../../knowledgeSources/sharepointConnection"
 import {
   deleteFileForAgent,
   ensureKnowledgeBaseForAgent,
   listFilesForAgent,
-} from "./files"
-
-interface SharePointDrive {
-  id?: string
-}
-
-interface SharePointDriveListResponse {
-  value?: SharePointDrive[]
-}
-
-interface SharePointDriveItem {
-  id?: string
-  name?: string
-  file?: {
-    mimeType?: string
-  }
-  folder?: Record<string, unknown>
-}
-
-interface SharePointDriveItemsResponse {
-  value?: SharePointDriveItem[]
-  "@odata.nextLink"?: string
-}
-
-const SHAREPOINT_API_BASE = "https://graph.microsoft.com/v1.0"
-const SHAREPOINT_SOURCE_TYPE = "sharepoint"
+} from "../../files"
 
 export const getSharePointFileDedupKey = ({
   siteId,
@@ -61,16 +44,6 @@ export const getSharePointFileDedupKey = ({
   driveId: string
   itemId: string
 }) => `${siteId}:${driveId}:${itemId}`
-
-export const getSharePointWorkspaceConnectionKey = (workspaceId: string) =>
-  sharePointConnectionCacheKey("connection", db.getProdWorkspaceID(workspaceId))
-
-const getSharePointCurrentWorkspaceConnectionKey = () =>
-  getSharePointWorkspaceConnectionKey(context.getOrThrowWorkspaceId())
-
-export const hasSharePointWorkspaceConnection = async (): Promise<boolean> => {
-  return hasSharePointConnection(getSharePointCurrentWorkspaceConnectionKey())
-}
 
 const getSharePointSources = (agent: Agent): AgentKnowledgeSource[] => {
   return (agent.knowledgeSources || []).filter(
@@ -93,7 +66,7 @@ const getSharePointSyncRunStatus = (
 
 const saveSharePointSyncRunState = async ({
   agentId,
-  siteId,
+  sourceId,
   lastRunAt,
   synced,
   failed,
@@ -101,7 +74,7 @@ const saveSharePointSyncRunState = async ({
   totalDiscovered,
 }: {
   agentId: string
-  siteId: string
+  sourceId: string
   lastRunAt: string
   synced: number
   failed: number
@@ -111,8 +84,7 @@ const saveSharePointSyncRunState = async ({
   const db = context.getWorkspaceDB()
   const stateId = docIds.generateAgentKnowledgeSourceSyncStateID(
     agentId,
-    SHAREPOINT_SOURCE_TYPE,
-    siteId
+    sourceId
   )
   const existing = await db.tryGet<AgentKnowledgeSourceSyncState>(stateId)
   const now = new Date().toISOString()
@@ -120,8 +92,7 @@ const saveSharePointSyncRunState = async ({
     ...existing,
     _id: stateId,
     agentId,
-    sourceType: SHAREPOINT_SOURCE_TYPE,
-    sourceId: siteId,
+    sourceId: sourceId,
     lastRunAt,
     synced,
     failed,
@@ -133,184 +104,42 @@ const saveSharePointSyncRunState = async ({
   })
 }
 
-const listDrives = async (
-  bearerToken: string,
-  siteId: string
-): Promise<string[]> => {
-  const response = await fetch(
-    `${SHAREPOINT_API_BASE}/sites/${encodeURIComponent(
-      siteId
-    )}/drives?$top=200&$select=id`,
-    {
-      headers: {
-        Authorization: bearerToken,
-      },
-    }
-  )
-  if (!response.ok) {
-    console.error("Failed to list SharePoint drives", {
-      status: response.status,
-      siteId,
-    })
-    throw new HTTPError(
-      response.status === 401 || response.status === 403
-        ? "Access denied by Microsoft Graph. Ensure delegated SharePoint read permissions are granted."
-        : `Failed to list SharePoint drives (${response.status})`,
-      400
-    )
-  }
-  const payload = (await response.json()) as SharePointDriveListResponse
-  return (payload.value || []).map(drive => drive.id || "").filter(Boolean)
-}
-
-const listDriveItems = async (
-  bearerToken: string,
-  driveId: string,
-  itemId?: string
-): Promise<SharePointDriveItem[]> => {
-  const initialPath = itemId
-    ? `${SHAREPOINT_API_BASE}/drives/${driveId}/items/${itemId}/children?$top=200&$select=id,name,file,folder`
-    : `${SHAREPOINT_API_BASE}/drives/${driveId}/root/children?$top=200&$select=id,name,file,folder`
-
-  const items: SharePointDriveItem[] = []
-  let nextLink = initialPath
-
-  while (nextLink) {
-    const response = await fetch(nextLink, {
-      headers: {
-        Authorization: bearerToken,
-      },
-    })
-    if (!response.ok) {
-      console.error("Failed to list SharePoint drive items", {
-        status: response.status,
-        driveId,
-        hasItemId: !!itemId,
-      })
-      throw new HTTPError(
-        response.status === 401 || response.status === 403
-          ? "Access denied by Microsoft Graph. Ensure delegated SharePoint read permissions are granted."
-          : `Failed to list SharePoint drive items (${response.status})`,
-        400
-      )
-    }
-
-    const payload = (await response.json()) as SharePointDriveItemsResponse
-    items.push(...(Array.isArray(payload.value) ? payload.value : []))
-    const nextPageLink = payload?.["@odata.nextLink"]
-    if (!nextPageLink) {
-      nextLink = ""
-      continue
-    }
-
-    if (!isAllowedSharePointNextLink(nextPageLink)) {
-      throw new HTTPError("Invalid SharePoint pagination URL", 400)
-    }
-    nextLink = nextPageLink
-  }
-
-  return items
-}
-
-interface SharePointFileRef {
-  driveId: string
-  itemId: string
+const isSupportedSharePointFile = (file: {
   filename: string
-  path: string
   mimetype?: string
-}
-
-const isSupportedSharePointFile = (file: SharePointFileRef) => {
+}) => {
   return isKnowledgeFileSupported({
     filename: file.filename,
     mimetype: file.mimetype,
   })
 }
 
-const collectFilesRecursive = async (
-  bearerToken: string,
-  driveId: string,
-  folderId?: string,
-  parentPath = ""
-): Promise<SharePointFileRef[]> => {
-  const items = await listDriveItems(bearerToken, driveId, folderId)
-  const files: SharePointFileRef[] = []
-
-  for (const item of items) {
-    const itemId = item.id
-    const name = item.name
-    if (!itemId || !name) {
-      continue
+const normalizeSourceFilters = (
+  filters?: AgentKnowledgeSourceFilterConfig
+): { patterns?: string[] } => {
+  const normalize = (patterns?: string[]) => {
+    if (!patterns) {
+      return undefined
     }
-
-    if (item.folder) {
-      const nextPath = parentPath ? `${parentPath}/${name}` : name
-      files.push(
-        ...(await collectFilesRecursive(bearerToken, driveId, itemId, nextPath))
-      )
-      continue
-    }
-
-    if (!item.file) {
-      continue
-    }
-
-    files.push({
-      driveId,
-      itemId,
-      filename: name,
-      path: parentPath ? `${parentPath}/${name}` : name,
-      mimetype: item.file.mimeType || undefined,
-    })
-  }
-
-  return files
-}
-
-const downloadFileBuffer = async (
-  bearerToken: string,
-  driveId: string,
-  itemId: string
-) => {
-  const response = await fetch(
-    `${SHAREPOINT_API_BASE}/drives/${driveId}/items/${itemId}/content`,
-    {
-      headers: {
-        Authorization: bearerToken,
-      },
-    }
-  )
-  if (!response.ok) {
-    console.error("Failed to download SharePoint file", {
-      status: response.status,
-      driveId,
-      itemId,
-    })
-    throw new HTTPError(
-      response.status === 401 || response.status === 403
-        ? "Access denied by Microsoft Graph. Ensure delegated SharePoint read permissions are granted."
-        : `Failed to download SharePoint file (${response.status})`,
-      400
+    const normalized = Array.from(
+      new Set(patterns.map(pattern => pattern.trim()).filter(Boolean))
     )
+    return normalized.length > 0 ? normalized : undefined
   }
-  return Buffer.from(await response.arrayBuffer())
+
+  return { patterns: normalize(filters?.patterns) }
 }
 
-export const fetchSharePointSitesForAgent = async (
-  agentId: string
-): Promise<FetchAgentKnowledgeSourceOptionsResponse> => {
-  const agent = await agentsSdk.getOrThrow(agentId)
-  const { runs } = await fetchKnowledgeSourceSyncStateForAgent(agent._id!)
-  if (!(await hasSharePointWorkspaceConnection())) {
-    return { options: [], runs }
-  }
+const isSharePointPathIncludedByFilters = (
+  path: string,
+  filters?: AgentKnowledgeSourceFilterConfig
+) => {
+  const { patterns } = normalizeSourceFilters(filters)
 
-  return {
-    options: await fetchSharePointSitesByConnection(
-      getSharePointCurrentWorkspaceConnectionKey()
-    ),
-    runs,
+  if (!patterns?.length) {
+    return true
   }
+  return matchesConfiguredPatterns(path, patterns)
 }
 
 export const fetchAllSharePointEntriesForAgent = async (
@@ -319,20 +148,22 @@ export const fetchAllSharePointEntriesForAgent = async (
 ): Promise<FetchAgentKnowledgeSourceEntriesResponse> => {
   const agent = await agentsSdk.getOrThrow(agentId)
   const source = getSharePointSources(agent).find(
-    source => source.config.site?.id === siteId
+    source => source.config.site.id === siteId
   )
   if (!source) {
     throw new HTTPError("SharePoint site is not connected for this agent", 404)
   }
 
-  const bearerToken = await getSharePointBearerToken(
-    getSharePointCurrentWorkspaceConnectionKey()
-  )
-  const driveIds = await listDrives(bearerToken, siteId)
+  const connectionId = source.config.connectionId
+  if (!connectionId) {
+    throw new HTTPError("SharePoint is not connected for this workspace", 400)
+  }
+  const bearerToken = await getSharePointBearerToken(connectionId)
+  const driveIds = await listSharePointDrives(bearerToken, siteId)
   const entries: KnowledgeSourceEntry[] = []
 
   for (const driveId of driveIds) {
-    const files = await collectFilesRecursive(bearerToken, driveId)
+    const files = await collectSharePointFilesRecursive(bearerToken, driveId)
     for (const file of files) {
       const path = file.path
       if (!path) {
@@ -353,12 +184,12 @@ export const fetchAllSharePointEntriesForAgent = async (
 
 export const fetchKnowledgeSourceSyncStateForAgent = async (
   agentId: string
-): Promise<{ runs: FetchAgentKnowledgeSourceOptionsResponse["runs"] }> => {
+): Promise<{ runs: KnowledgeSourceSyncRun[] }> => {
   const db = context.getWorkspaceDB()
   const result = await db.allDocs<AgentKnowledgeSourceSyncState>(
     docIds.getDocParams(
       DocumentType.AGENT_KNOWLEDGE_SOURCE_SYNC_STATE,
-      `${agentId}_${SHAREPOINT_SOURCE_TYPE}_`,
+      `${agentId}_`,
       { include_docs: true }
     )
   )
@@ -388,7 +219,7 @@ export const deleteKnowledgeSourceSyncStateForAgent = async (
   const result = await db.allDocs<AgentKnowledgeSourceSyncState>(
     docIds.getDocParams(
       DocumentType.AGENT_KNOWLEDGE_SOURCE_SYNC_STATE,
-      `${agentId}_${SHAREPOINT_SOURCE_TYPE}_`,
+      `${agentId}_`,
       { include_docs: true }
     )
   )
@@ -408,7 +239,7 @@ export const deleteKnowledgeSourceSyncStateForAgent = async (
   }
 }
 
-export const syncSharePointSourcesForAgent = async (
+const runSharePointSourcesForAgent = async (
   agentId: string,
   sourceId: string
 ): Promise<SyncAgentKnowledgeSourcesResponse> => {
@@ -420,6 +251,9 @@ export const syncSharePointSourcesForAgent = async (
   }
 
   const site = agent.knowledgeSources?.find(s => s.id === sourceId)?.config.site
+  const sourceConnectionId = agent.knowledgeSources?.find(
+    s => s.id === sourceId
+  )?.config.connectionId
   if (!site) {
     throw new HTTPError(
       "Specified SharePoint site is not connected for this agent",
@@ -428,17 +262,50 @@ export const syncSharePointSourcesForAgent = async (
   }
 
   const siteId = site.id
+  const sourceFilters = agent.knowledgeSources?.find(s => s.id === sourceId)
+    ?.config.filters
 
   console.log("Starting SharePoint sync for agent", {
     agentId,
     sourceId: sourceId,
     siteId,
     runAt: lastRunAt,
+    sourceFilters,
   })
 
-  const bearerToken = await getSharePointBearerToken(
-    getSharePointCurrentWorkspaceConnectionKey()
-  )
+  let connectionId = sourceConnectionId
+  if (!connectionId) {
+    // Temporary compatibility for legacy sources created before connectionId
+    // was persisted on agent knowledge source config. New sources must include
+    // config.connectionId and should not rely on this fallback.
+    const sharePointConnections =
+      await knowledgeSourcesSdk.listKnowledgeSourceConnections()
+    const sharePointOnlyConnections = sharePointConnections
+      .filter(
+        connection =>
+          connection.sourceType === AgentKnowledgeSourceType.SHAREPOINT
+      )
+      .sort((a, b) => {
+        function toDate(value: string | number | undefined): number {
+          if (!value) {
+            return Number.MAX_SAFE_INTEGER
+          }
+          if (typeof value === "number") {
+            return value
+          }
+          const parsed = Date.parse(value)
+          return isNaN(parsed) ? Number.MAX_SAFE_INTEGER : parsed
+        }
+        return toDate(a.createdAt) - toDate(b.createdAt)
+      })
+    // Legacy fallback: when connectionId is missing, use the oldest SharePoint
+    // connection because that was historically the one used at connection time.
+    connectionId = sharePointOnlyConnections[0]?._id
+  }
+  if (!connectionId) {
+    throw new HTTPError("SharePoint is not connected for this workspace", 400)
+  }
+  const bearerToken = await getSharePointBearerToken(connectionId)
   const knowledgeBase = await ensureKnowledgeBaseForAgent(agentId)
   const knowledgeBaseId = knowledgeBase._id
   if (!knowledgeBaseId) {
@@ -449,7 +316,12 @@ export const syncSharePointSourcesForAgent = async (
     await knowledgeBaseSdk.listKnowledgeBaseFiles(knowledgeBaseId)
   const existingSharePointFilesByExternalId = new Map<
     string,
-    { fileId: string; siteId: string }
+    {
+      fileId: string
+      siteId: string
+      knowledgeSourceId?: string
+      status?: KnowledgeBaseFileStatus
+    }
   >()
   for (const file of existingFiles) {
     const fileId = file._id
@@ -467,6 +339,8 @@ export const syncSharePointSourcesForAgent = async (
     existingSharePointFilesByExternalId.set(externalId, {
       fileId,
       siteId: file.source.siteId,
+      knowledgeSourceId: file.source.knowledgeSourceId,
+      status: file.status,
     })
   }
   const existingExternalIds = new Set(
@@ -476,21 +350,58 @@ export const syncSharePointSourcesForAgent = async (
   let synced = 0
   let failed = 0
   let skipped = 0
+  let alreadySynced = 0
   let unsupported = 0
+  let filteredOut = 0
+  let retried = 0
   let totalDiscovered = 0
+  let deleted = 0
+  let deleteFailed = 0
+
+  const existingSourceFiles = existingFiles.filter(
+    file =>
+      file._id &&
+      file.source?.type === KnowledgeBaseFileSourceType.SHAREPOINT &&
+      file.source.knowledgeSourceId === sourceId &&
+      file.source.siteId === siteId
+  )
+  const filteredOutFileIds = existingSourceFiles
+    .filter(file => {
+      const candidatePath = file.source?.path || file.filename
+      return !isSharePointPathIncludedByFilters(
+        candidatePath || "",
+        sourceFilters
+      )
+    })
+    .map(file => file._id)
+    .filter((fileId): fileId is string => !!fileId)
+  if (filteredOutFileIds.length > 0) {
+    const deleteResults = await Promise.allSettled(
+      filteredOutFileIds.map(fileId => deleteFileForAgent(agentId, fileId))
+    )
+    deleted = deleteResults.filter(
+      result => result.status === "fulfilled"
+    ).length
+    deleteFailed = deleteResults.length - deleted
+  }
 
   try {
-    const driveIds = await listDrives(bearerToken, siteId)
+    const driveIds = await listSharePointDrives(bearerToken, siteId)
     console.log("Fetched SharePoint drives for site", {
       agentId,
       siteId,
       driveCount: driveIds.length,
     })
     for (const driveId of driveIds) {
-      const files = await collectFilesRecursive(bearerToken, driveId)
+      const files = await collectSharePointFilesRecursive(bearerToken, driveId)
 
       totalDiscovered += files.length
       for (const file of files) {
+        if (!isSharePointPathIncludedByFilters(file.path, sourceFilters)) {
+          skipped++
+          filteredOut++
+          continue
+        }
         if (!isSupportedSharePointFile(file)) {
           skipped++
 
@@ -504,13 +415,44 @@ export const syncSharePointSourcesForAgent = async (
           itemId: file.itemId,
         })
         if (existingExternalIds.has(externalSourceId)) {
-          skipped++
+          const existingEntry =
+            existingSharePointFilesByExternalId.get(externalSourceId)
+          const shouldRetryFailedIngestion =
+            existingEntry?.status === KnowledgeBaseFileStatus.FAILED &&
+            existingEntry.siteId === siteId &&
+            existingEntry.knowledgeSourceId === sourceId
 
-          continue
+          if (shouldRetryFailedIngestion && existingEntry?.fileId) {
+            try {
+              await knowledgeBaseSdk.retryKnowledgeBaseFileIngestion(
+                existingEntry.fileId
+              )
+              synced++
+              retried++
+            } catch (error) {
+              console.error(
+                "Failed to retry SharePoint file ingestion for agent",
+                {
+                  agentId,
+                  siteId,
+                  driveId,
+                  itemId: file.itemId,
+                  error,
+                }
+              )
+              failed++
+            }
+            continue
+          } else {
+            skipped++
+            alreadySynced++
+
+            continue
+          }
         }
 
         try {
-          const buffer = await downloadFileBuffer(
+          const buffer = await downloadSharePointFileBuffer(
             bearerToken,
             driveId,
             file.itemId
@@ -557,7 +499,7 @@ export const syncSharePointSourcesForAgent = async (
   } finally {
     await saveSharePointSyncRunState({
       agentId,
-      siteId,
+      sourceId,
       lastRunAt,
       synced,
       failed,
@@ -568,8 +510,13 @@ export const syncSharePointSourcesForAgent = async (
       agentId,
       siteId,
       synced,
+      deleted,
+      deleteFailed,
       failed,
       skipped,
+      alreadySynced,
+      retried,
+      filteredOut,
       unsupported,
       totalDiscovered,
     })
@@ -579,10 +526,27 @@ export const syncSharePointSourcesForAgent = async (
     agentId,
     synced,
     failed,
-    alreadySynced: skipped - unsupported,
+    alreadySynced,
+    deleted,
     unsupported,
     totalDiscovered,
   }
+}
+
+export const syncSharePointSourcesForAgent = async (
+  agentId: string,
+  sourceId: string
+): Promise<SyncAgentKnowledgeSourcesResponse> => {
+  const { result } = await locks.doWithLock(
+    {
+      name: LockName.AGENT_RAG_KNOWLEDGE_BASE,
+      type: LockType.AUTO_EXTEND,
+      resource: `${agentId}:${sourceId}:sharepoint_sync`,
+    },
+    async () => await runSharePointSourcesForAgent(agentId, sourceId)
+  )
+
+  return result
 }
 
 export const deleteSharePointFilesForAgentSite = async (

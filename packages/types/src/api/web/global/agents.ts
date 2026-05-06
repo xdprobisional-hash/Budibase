@@ -1,6 +1,7 @@
 import { Optional } from "../../../shared"
 import {
   Agent,
+  AgentKnowledgeSourceConnection,
   AgentKnowledgeSourceSyncRunStatus,
   ChatApp,
   ChatConversation,
@@ -37,7 +38,6 @@ export interface KnowledgeSourceOption {
 
 export interface FetchAgentKnowledgeSourceOptionsResponse {
   options: KnowledgeSourceOption[]
-  runs: KnowledgeSourceSyncRun[]
 }
 
 export interface SharePointKnowledgeSourceSnapshot {
@@ -54,8 +54,16 @@ export interface SharePointKnowledgeSourceSnapshot {
 
 export interface FetchAgentKnowledgeResponse {
   files: KnowledgeBaseFile[]
-  hasSharePointConnection: boolean
   sharePointSources: SharePointKnowledgeSourceSnapshot[]
+}
+
+export type AgentKnowledgeSourceConnectionSummary = Pick<
+  AgentKnowledgeSourceConnection,
+  "_id" | "_rev" | "createdAt" | "updatedAt" | "sourceType" | "account"
+>
+
+export interface FetchAgentKnowledgeSourceConnectionsResponse {
+  connections: AgentKnowledgeSourceConnectionSummary[]
 }
 
 export interface KnowledgeSourceEntry {
@@ -80,24 +88,32 @@ export interface KnowledgeSourceSyncRun {
   status: AgentKnowledgeSourceSyncRunStatus
 }
 
-export interface SyncAgentKnowledgeSourcesRequest {
-  sourceId: string
-}
+export interface SyncAgentKnowledgeSourcesRequest {}
 
 export interface SyncAgentKnowledgeSourcesResponse {
   agentId: string
   synced: number
   failed: number
   alreadySynced: number
+  deleted: number
   unsupported: number
   totalDiscovered: number
 }
 
 export interface ConnectAgentSharePointSiteRequest {
   siteId: string
+  connectionId: string
+  filters?: string[]
 }
 
 export type ConnectAgentSharePointSiteResponse =
+  FetchAgentKnowledgeSourceOptionsResponse
+
+export interface UpdateAgentSharePointSiteRequest {
+  filters?: string[]
+}
+
+export type UpdateAgentSharePointSiteResponse =
   FetchAgentKnowledgeSourceOptionsResponse
 
 export interface DisconnectAgentSharePointSiteResponse {

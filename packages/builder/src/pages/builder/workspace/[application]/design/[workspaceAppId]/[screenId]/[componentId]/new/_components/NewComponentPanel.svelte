@@ -344,7 +344,7 @@
   .container {
     right: 0;
     z-index: 1;
-    height: 100%;
+    height: calc(100% - var(--top-bar-height, 51px));
     display: flex;
     flex-direction: row;
     align-items: stretch;

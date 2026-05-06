@@ -7,6 +7,8 @@ import {
   DisconnectAgentSharePointSiteResponse,
   DuplicateAgentResponse,
   FetchAgentKnowledgeResponse,
+  FetchAgentKnowledgeSourceEntriesResponse,
+  FetchAgentKnowledgeSourceConnectionsResponse,
   FetchAgentKnowledgeSourceOptionsResponse,
   FetchAgentsResponse,
   ProvisionAgentSlackChannelRequest,
@@ -20,6 +22,8 @@ import {
   ToggleAgentDeploymentRequest,
   ToggleAgentDeploymentResponse,
   ToolMetadata,
+  UpdateAgentSharePointSiteRequest,
+  UpdateAgentSharePointSiteResponse,
   UpdateAgentRequest,
   UpdateAgentResponse,
 } from "@budibase/types"
@@ -67,19 +71,29 @@ export interface AgentEndpoints {
     fileId: string
   ) => Promise<{ deleted: true }>
   fetchAgentKnowledgeSourceOptions: (
-    agentId: string
+    connectionId: string
   ) => Promise<FetchAgentKnowledgeSourceOptionsResponse>
+  fetchAgentKnowledgeSourceConnections: () => Promise<FetchAgentKnowledgeSourceConnectionsResponse>
+  fetchAgentKnowledgeSourceAllEntries: (
+    agentId: string,
+    siteId: string
+  ) => Promise<FetchAgentKnowledgeSourceEntriesResponse>
   connectAgentSharePointSite: (
     agentId: string,
     body: ConnectAgentSharePointSiteRequest
   ) => Promise<ConnectAgentSharePointSiteResponse>
+  updateAgentSharePointSite: (
+    agentId: string,
+    siteId: string,
+    body: UpdateAgentSharePointSiteRequest
+  ) => Promise<UpdateAgentSharePointSiteResponse>
   disconnectAgentSharePointSite: (
     agentId: string,
     siteId: string
   ) => Promise<DisconnectAgentSharePointSiteResponse>
   syncAgentKnowledgeSources: (
     agentId: string,
-    body?: SyncAgentKnowledgeSourcesRequest
+    sourceId: string
   ) => Promise<SyncAgentKnowledgeSourcesResponse>
 }
 
@@ -206,9 +220,25 @@ export const buildAgentEndpoints = (API: BaseAPIClient): AgentEndpoints => ({
     })
   },
 
-  fetchAgentKnowledgeSourceOptions: async (agentId: string) => {
+  fetchAgentKnowledgeSourceOptions: async (connectionId: string) => {
     return await API.get<FetchAgentKnowledgeSourceOptionsResponse>({
-      url: `/api/agent/${agentId}/knowledge-sources/options`,
+      url: `/api/knowledge-sources/${encodeURIComponent(connectionId)}/options`,
+    })
+  },
+
+  fetchAgentKnowledgeSourceConnections: async () => {
+    return await API.get<FetchAgentKnowledgeSourceConnectionsResponse>({
+      url: "/api/agent/knowledge-sources/connections",
+    })
+  },
+
+  fetchAgentKnowledgeSourceAllEntries: async (
+    agentId: string,
+    siteId: string
+  ) => {
+    const query = new URLSearchParams({ siteId })
+    return await API.get<FetchAgentKnowledgeSourceEntriesResponse>({
+      url: `/api/agent/${agentId}/knowledge-sources/sharepoint/entries/all?${query.toString()}`,
     })
   },
 
@@ -222,22 +252,28 @@ export const buildAgentEndpoints = (API: BaseAPIClient): AgentEndpoints => ({
     })
   },
 
+  updateAgentSharePointSite: async (agentId: string, siteId: string, body) => {
+    return await API.patch<
+      UpdateAgentSharePointSiteRequest,
+      UpdateAgentSharePointSiteResponse
+    >({
+      url: `/api/agent/${agentId}/knowledge-sources/sharepoint/sites/${encodeURIComponent(siteId)}`,
+      body,
+    })
+  },
+
   disconnectAgentSharePointSite: async (agentId: string, siteId: string) => {
     return await API.delete<void, DisconnectAgentSharePointSiteResponse>({
       url: `/api/agent/${agentId}/knowledge-sources/sharepoint/sites/${encodeURIComponent(siteId)}`,
     })
   },
 
-  syncAgentKnowledgeSources: async (
-    agentId: string,
-    body?: SyncAgentKnowledgeSourcesRequest
-  ) => {
+  syncAgentKnowledgeSources: async (agentId: string, sourceId: string) => {
     return await API.post<
       SyncAgentKnowledgeSourcesRequest | undefined,
       SyncAgentKnowledgeSourcesResponse
     >({
-      url: `/api/agent/${agentId}/knowledge-sources/sync`,
-      body,
+      url: `/api/agent/${agentId}/knowledge-sources/${encodeURIComponent(sourceId)}/sync`,
     })
   },
 })
