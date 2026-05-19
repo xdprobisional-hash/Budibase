@@ -14,6 +14,12 @@ import {
 } from "./connection"
 import { type Datasource, OAuth2GrantType, RestAuthType } from "@budibase/types"
 import sdk from "../../../.."
+import * as credentials from "./credentials"
+
+jest.mock("./credentials", () => ({
+  getDelegatedOAuthCredential: jest.fn(),
+  saveDelegatedOAuthCredential: jest.fn(),
+}))
 
 const getTokenFromConfigMock = jest.mocked(sdk.oauth2.getTokenFromConfig)
 const mockOAuthBearerToken = () =>
@@ -81,19 +87,23 @@ describe("fetchSharePointSitesByDatasourceAuthConfig (token-backed)", () => {
             clientId: "client-id",
             clientSecret: "secret",
             grantType: OAuth2GrantType.CLIENT_CREDENTIALS,
-            accessToken: "token",
-            tokenType: "Bearer",
-            expiresAt: Date.now() + 60_000,
           },
         ],
       },
     } as Datasource
 
     jest.spyOn(sdk.datasources, "get").mockResolvedValue(datasource)
+    jest.mocked(credentials.getDelegatedOAuthCredential).mockResolvedValue({
+      accessToken: "token",
+      tokenType: "Bearer",
+      expiresAt: Date.now() + 60_000,
+    } as any)
   }
 
   afterEach(() => {
     jest.restoreAllMocks()
+    jest.mocked(credentials.getDelegatedOAuthCredential).mockReset()
+    jest.mocked(credentials.saveDelegatedOAuthCredential).mockReset()
   })
 
   beforeEach(() => {
@@ -275,9 +285,6 @@ describe("fetchSharePointSitesByDatasourceAuthConfig", () => {
             clientId: "client-id",
             clientSecret: "secret",
             grantType: OAuth2GrantType.CLIENT_CREDENTIALS,
-            accessToken: "token",
-            tokenType: "Bearer",
-            expiresAt: Date.now() + 60_000,
           },
         ],
       },
@@ -297,6 +304,11 @@ describe("fetchSharePointSitesByDatasourceAuthConfig", () => {
 
   it("uses app-permission guidance for client credentials 403", async () => {
     mockDatasource()
+    jest.mocked(credentials.getDelegatedOAuthCredential).mockResolvedValue({
+      accessToken: "token",
+      tokenType: "Bearer",
+      expiresAt: Date.now() + 60_000,
+    } as any)
     jest.spyOn(globalThis, "fetch").mockResolvedValue({
       ok: false,
       status: 403,
@@ -315,6 +327,11 @@ describe("fetchSharePointSitesByDatasourceAuthConfig", () => {
 
   it("uses credential guidance for client credentials 401", async () => {
     mockDatasource()
+    jest.mocked(credentials.getDelegatedOAuthCredential).mockResolvedValue({
+      accessToken: "token",
+      tokenType: "Bearer",
+      expiresAt: Date.now() + 60_000,
+    } as any)
     jest.spyOn(globalThis, "fetch").mockResolvedValue({
       ok: false,
       status: 401,
@@ -327,6 +344,104 @@ describe("fetchSharePointSitesByDatasourceAuthConfig", () => {
       expect.objectContaining({
         message:
           "Authentication failed with Microsoft Graph. Verify SharePoint application credentials and try again.",
+      })
+    )
+  })
+
+  it("requests bearer token using delegated OAuth config", async () => {
+    jest.spyOn(sdk.datasources, "get").mockResolvedValue({
+      _id: datasourceId,
+      type: "datasource",
+      source: "REST",
+      config: {
+        authConfigs: [
+          {
+            _id: authConfigId,
+            type: RestAuthType.DELEGATED_OAUTH,
+            url: "https://login.microsoftonline.com/common/oauth2/v2.0/token",
+            clientId: "client-id",
+            clientSecret: "secret",
+            grantType: OAuth2GrantType.CLIENT_CREDENTIALS,
+          },
+        ],
+      },
+    } as Datasource)
+    jest
+      .mocked(credentials.getDelegatedOAuthCredential)
+      .mockResolvedValueOnce({
+        accessToken: "expired-token",
+        refreshToken: "refresh-token",
+        tokenType: "Bearer",
+        expiresAt: Date.now() - 60_000,
+      } as any)
+      .mockResolvedValueOnce({
+        accessToken: "fresh-token",
+        refreshToken: "fresh-refresh-token",
+        tokenType: "Bearer",
+        expiresAt: Date.now() + 3600 * 1000,
+      } as any)
+    const fetchMock = jest.spyOn(globalThis, "fetch").mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ value: [] }),
+    } as Response)
+
+    await fetchSharePointSitesByDatasourceAuthConfig(datasourceId, authConfigId)
+
+    expect(getTokenFromConfigMock).toHaveBeenCalledWith({
+      _id: authConfigId,
+      type: RestAuthType.DELEGATED_OAUTH,
+      url: "https://login.microsoftonline.com/common/oauth2/v2.0/token",
+      clientId: "client-id",
+      clientSecret: "secret",
+      grantType: OAuth2GrantType.CLIENT_CREDENTIALS,
+    })
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      1,
+      expect.stringContaining("https://graph.microsoft.com/v1.0/sites?"),
+      expect.objectContaining({
+        headers: expect.objectContaining({
+          Authorization: "Bearer token",
+        }),
+      })
+    )
+  })
+
+  it("uses delegated guidance for delegated OAuth 403", async () => {
+    jest.spyOn(sdk.datasources, "get").mockResolvedValue({
+      _id: datasourceId,
+      type: "datasource",
+      source: "REST",
+      config: {
+        authConfigs: [
+          {
+            _id: authConfigId,
+            type: RestAuthType.DELEGATED_OAUTH,
+            url: "https://login.microsoftonline.com/common/oauth2/v2.0/token",
+            clientId: "client-id",
+            clientSecret: "secret",
+            grantType: OAuth2GrantType.CLIENT_CREDENTIALS,
+          },
+        ],
+      },
+    } as Datasource)
+    jest.mocked(credentials.getDelegatedOAuthCredential).mockResolvedValue({
+      accessToken: "token",
+      refreshToken: "refresh-token",
+      tokenType: "Bearer",
+      expiresAt: Date.now() + 60_000,
+    } as any)
+    jest.spyOn(globalThis, "fetch").mockResolvedValue({
+      ok: false,
+      status: 403,
+      json: async () => ({}),
+    } as Response)
+
+    await expect(
+      fetchSharePointSitesByDatasourceAuthConfig(datasourceId, authConfigId)
+    ).rejects.toEqual(
+      expect.objectContaining({
+        message:
+          "Access denied by Microsoft Graph. Ensure delegated SharePoint permissions are granted.",
       })
     )
   })

@@ -4,15 +4,11 @@ import {
   Datasource,
   KnowledgeSourceOption,
   OAuth2RestAuthConfig,
-  isOAuth2ClientCredentialsAuthConfig,
+  RestAuthType,
+  isOAuth2AppAuthConfig,
+  isOAuth2DelegatedAuthConfig,
 } from "@budibase/types"
 import sdk from "../../../.."
-
-type OAuth2RestAuthConfigWithTokenCache = OAuth2RestAuthConfig & {
-  accessToken?: string
-  tokenType?: string
-  expiresAt?: number
-}
 
 const SHAREPOINT_API_BASE = "https://graph.microsoft.com/v1.0"
 const SHAREPOINT_API_BASE_URL = new URL(SHAREPOINT_API_BASE)
@@ -99,10 +95,10 @@ export const isAllowedSharePointNextLink = (value: string): boolean => {
   }
 }
 
-const readConnection = async (
+const readConfig = async (
   datasourceId: string,
   authConfigId: string
-): Promise<OAuth2RestAuthConfigWithTokenCache> => {
+): Promise<OAuth2RestAuthConfig> => {
   let datasource: Datasource
   try {
     datasource = await sdk.datasources.get(datasourceId)
@@ -110,19 +106,20 @@ const readConnection = async (
     throw new HTTPError("SharePoint auth config not found.", 400)
   }
   const authConfigs = datasource.config?.authConfigs as
-    | OAuth2RestAuthConfigWithTokenCache[]
+    | OAuth2RestAuthConfig[]
     | undefined
-  const authConfig = authConfigs?.find(config => config._id === authConfigId)
+  const authConfig = authConfigs?.find(
+    config =>
+      config._id === authConfigId &&
+      (isOAuth2AppAuthConfig(config) || isOAuth2DelegatedAuthConfig(config))
+  )
   if (!authConfig) {
     throw new HTTPError("SharePoint auth config not found.", 400)
   }
-  if (!isOAuth2ClientCredentialsAuthConfig(authConfig)) {
-    throw new HTTPError(
-      "SharePoint requires an OAuth2 client credentials auth config.",
-      400
-    )
-  }
-  if (!authConfig.url || !authConfig.clientId) {
+  if (
+    authConfig.type === RestAuthType.OAUTH2 &&
+    (!authConfig.url || !authConfig.clientId)
+  ) {
     throw new HTTPError(
       "OAuth2 auth config is missing token URL or client ID.",
       400
@@ -135,21 +132,16 @@ export const getSharePointBearerToken = async (
   datasourceId: string,
   authConfigId: string
 ): Promise<string> => {
-  const connection = await readConnection(datasourceId, authConfigId)
-  return sdk.oauth2.getTokenFromConfig(`${datasourceId}:${authConfigId}`, {
-    url: connection.url,
-    clientId: connection.clientId,
-    clientSecret: connection.clientSecret,
-    method: connection.method,
-    grantType: connection.grantType,
-    scope: connection.scope,
-    audience: connection.audience,
-  })
+  const config = await readConfig(datasourceId, authConfigId)
+  return sdk.oauth2.getTokenFromConfig(config)
 }
 
 const fetchSharePointSitesByAppToken = async (
-  bearerToken: string
+  bearerToken: string,
+  type: RestAuthType.OAUTH2 | RestAuthType.DELEGATED_OAUTH
 ): Promise<KnowledgeSourceOption[]> => {
+  const isDelegatedAuth = type === RestAuthType.DELEGATED_OAUTH
+
   const sitesById = new Map<string, KnowledgeSourceOption>()
   let nextLink = `${SHAREPOINT_API_BASE}/sites?search=*&$top=200&$select=id,displayName,name,webUrl`
 
@@ -180,11 +172,13 @@ const fetchSharePointSitesByAppToken = async (
       })
       let errorMessage = `Failed to fetch SharePoint sites (${response.status})`
       if (response.status === 401) {
-        errorMessage =
-          "Authentication failed with Microsoft Graph. Verify SharePoint application credentials and try again."
+        errorMessage = isDelegatedAuth
+          ? "Authentication failed with Microsoft Graph. Reconnect Microsoft account and try again."
+          : "Authentication failed with Microsoft Graph. Verify SharePoint application credentials and try again."
       } else if (response.status === 403) {
-        errorMessage =
-          "Access denied by Microsoft Graph. Ensure SharePoint application permissions are granted."
+        errorMessage = isDelegatedAuth
+          ? "Access denied by Microsoft Graph. Ensure delegated SharePoint permissions are granted."
+          : "Access denied by Microsoft Graph. Ensure SharePoint application permissions are granted."
       } else if (response.status === 400 && errorDescription) {
         errorMessage = `Microsoft Graph rejected the SharePoint search request: ${errorDescription}`
       }
@@ -242,9 +236,9 @@ export const fetchSharePointSitesByDatasourceAuthConfig = async (
   datasourceId: string,
   authConfigId: string
 ): Promise<KnowledgeSourceOption[]> => {
-  await readConnection(datasourceId, authConfigId)
+  const config = await readConfig(datasourceId, authConfigId)
   const bearerToken = await getSharePointBearerToken(datasourceId, authConfigId)
-  return fetchSharePointSitesByAppToken(bearerToken)
+  return fetchSharePointSitesByAppToken(bearerToken, config.type)
 }
 
 interface SharePointDrive {
@@ -414,7 +408,7 @@ export const collectSharePointFilesRecursive = async (
   return files
 }
 
-export const downloadSharePointFileBuffer = async (
+export const downloadSharePointFile = async (
   bearerToken: string,
   driveId: string,
   itemId: string

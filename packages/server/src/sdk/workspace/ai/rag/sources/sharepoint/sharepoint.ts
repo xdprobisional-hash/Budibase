@@ -26,7 +26,7 @@ import {
 } from "../../.."
 import {
   collectSharePointFilesRecursive,
-  downloadSharePointFileBuffer,
+  downloadSharePointFile,
   getSharePointBearerToken,
   listSharePointDrives,
 } from "../../../knowledgeSources/sharepoint"
@@ -580,7 +580,7 @@ const runSharePointSourcesForAgent = async (
         }
 
         try {
-          const buffer = await downloadSharePointFileBuffer(
+          const buffer = await downloadSharePointFile(
             bearerToken,
             driveId,
             file.itemId

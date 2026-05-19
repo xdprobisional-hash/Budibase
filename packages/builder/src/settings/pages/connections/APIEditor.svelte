@@ -29,6 +29,7 @@
   } from "@/dataBinding"
   import RouteActions from "@/settings/components/RouteActions.svelte"
   import {
+    ActionMenu,
     Button,
     Input,
     Layout,
@@ -40,6 +41,7 @@
     Select,
     Toggle,
     notifications,
+    MenuItem,
   } from "@budibase/bbui"
   import { cloneDeep, isEqual } from "lodash"
   import { API } from "@/api"
@@ -52,6 +54,8 @@
     type RestAuthConfig,
     type BasicRestAuthConfig,
     type BearerRestAuthConfig,
+    type OAuth2ClientCredentialsRestAuthConfig,
+    type DelegatedOAuthRestAuthConfig,
     type RestTemplateId,
     OAuth2CredentialsMethod,
     OAuth2GrantType,
@@ -72,6 +76,9 @@
   $isActive
 
   type HTTPRestAuthConfig = BasicRestAuthConfig | BearerRestAuthConfig
+  type OAuth2LikeRestAuthConfig =
+    | OAuth2ClientCredentialsRestAuthConfig
+    | DelegatedOAuthRestAuthConfig
   type Mode = "auth" | "creds" | "advanced"
 
   // Form data
@@ -105,6 +112,7 @@
   let canAddConfig = true
   let deleteModal: DeleteDataConfirmationModal
   let restBindings: EnrichedBinding[] = []
+  let lastLoadedDatasourceRev: string | undefined
 
   // Connection state
   $: datasource =
@@ -130,6 +138,7 @@
     (selected?.templateId
       ? restTemplates.getById(selected.templateId)
       : undefined)
+  $: isSharePointDatasource = template?.id === "microsoft-sharepoint"
   $: isIndependentCollection =
     template?.connectionMode === "independent" &&
     (template.templates?.length ?? 0) > 0
@@ -173,6 +182,7 @@
 
   // Initialisation
   $: init(initialised, selected)
+
   $: {
     // Reset child selection when navigating to a different connection
     selected
@@ -336,6 +346,71 @@
     data = { ...data }
   }
 
+  const startSharePointDelegatedOAuth = async () => {
+    if (!$appStore.appId) {
+      notifications.error("Missing workspace app context for OAuth setup")
+      return
+    }
+    let datasourceId = datasource?._id
+    if (!datasourceId && isDatasource) {
+      if (!validateAuth()) {
+        notifications.error(
+          "Please fix authentication errors before connecting Microsoft account"
+        )
+        return
+      }
+      try {
+        const created = await createNewDatasource()
+        datasourceId = created?._id
+      } catch (error) {
+        console.error(error)
+        notifications.error("Failed to create connection before OAuth setup")
+        return
+      }
+    }
+    if (!datasourceId) {
+      notifications.error("Datasource not available for OAuth setup")
+      return
+    }
+    const query = new URLSearchParams({
+      appId: $appStore.appId,
+      datasourceId,
+      returnPath: window.location.pathname,
+    })
+    window.location.href = `/api/datasource/sharepoint/connect?${query.toString()}`
+  }
+
+  const reconnectSharePointDelegatedOAuth = (authConfigId: string) => {
+    if (!datasource?._id || !$appStore.appId) {
+      notifications.error(
+        "Save this SharePoint connection before connecting OAuth"
+      )
+      return
+    }
+    const query = new URLSearchParams({
+      appId: $appStore.appId,
+      datasourceId: datasource._id,
+      authConfigId,
+      returnPath: window.location.pathname,
+    })
+    window.location.href = `/api/datasource/sharepoint/connect?${query.toString()}`
+  }
+
+  const isDelegatedSharePointOAuth = (auth: RestAuthConfig) => {
+    return auth.type === RestAuthType.DELEGATED_OAUTH
+  }
+
+  const isOAuth2LikeAuthConfig = (
+    auth: RestAuthConfig
+  ): auth is OAuth2LikeRestAuthConfig =>
+    auth.type === RestAuthType.OAUTH2 ||
+    auth.type === RestAuthType.DELEGATED_OAUTH
+
+  const isOAuth2AppAuthConfig = (
+    auth: RestAuthConfig
+  ): auth is OAuth2ClientCredentialsRestAuthConfig =>
+    auth.type === RestAuthType.OAUTH2
+
   const createAuthConfig = (
     authType: RestAuthType
   ): RestAuthConfig | undefined => {
@@ -408,6 +483,7 @@
     } else {
       bb.settings(`/connections/apis/${ds._id}`)
     }
+    return ds
   }
 
   const updateDatasource = async () => {
@@ -609,6 +685,19 @@
     }
     return []
   }
+
+  $: {
+    if (selected && isDatasource && !isNewConnection) {
+      const currentDatasource = $datasources.list.find(
+        ds => ds._id === selected.sourceId
+      )
+      const currentRev = currentDatasource?._rev
+      if (currentRev && currentRev !== lastLoadedDatasourceRev) {
+        init(false, selected)
+        lastLoadedDatasourceRev = currentRev
+      }
+    }
+  }
 </script>
 
 <Layout noPadding>
@@ -742,6 +831,7 @@
                     label="Type"
                     value={auth.type}
                     placeholder={false}
+                    disabled={isDelegatedSharePointOAuth(auth)}
                     on:change={e => onAuthTypeChange(e.detail, auth._id!)}
                     options={authTypeOptions}
                     required
@@ -759,15 +849,34 @@
                         .map(asHTTPAuth)}
                       on:update={e => onAuthConfigUpdate(e.detail)}
                     />
-                  {:else if auth.type === RestAuthType.OAUTH2}
-                    <OAuth2Editor
-                      bind:this={authEditors[i]}
-                      config={auth}
-                      existingConfigs={authConfigs.filter(
-                        c => c.type === RestAuthType.OAUTH2
-                      )}
-                      on:update={e => onAuthConfigUpdate(e.detail)}
-                    />
+                  {:else if isOAuth2LikeAuthConfig(auth)}
+                    {#if isDelegatedSharePointOAuth(auth)}
+                      <Layout gap="S" noPadding>
+                        <Input
+                          label="Display name"
+                          value={auth.name}
+                          on:change={e =>
+                            onAuthConfigUpdate({ ...auth, name: e.detail })}
+                        />
+                        <Button
+                          quiet
+                          secondary
+                          on:click={() =>
+                            reconnectSharePointDelegatedOAuth(auth._id)}
+                        >
+                          Reconnect
+                        </Button>
+                      </Layout>
+                    {:else}
+                      <OAuth2Editor
+                        bind:this={authEditors[i]}
+                        config={auth}
+                        existingConfigs={authConfigs.filter(
+                          isOAuth2AppAuthConfig
+                        )}
+                        on:update={e => onAuthConfigUpdate(e.detail)}
+                      />
+                    {/if}
                   {/if}
                   {#if isDatasource}
                     <div>
@@ -787,14 +896,29 @@
 
           {#if isDatasource}
             <div>
-              <Button
-                quiet
-                secondary
-                disabled={!canAddConfig}
-                on:click={() => addAuthConfig(RestAuthType.BASIC)}
-              >
-                Add authentication
-              </Button>
+              <ActionMenu widthMode="fixed-to-anchor">
+                <svelte:fragment slot="control" let:open>
+                  <div class:active={open}>
+                    <Button quiet secondary disabled={!canAddConfig}>
+                      Add authentication
+                    </Button>
+                  </div>
+                </svelte:fragment>
+                <MenuItem on:click={() => addAuthConfig(RestAuthType.BASIC)}>
+                  Basic
+                </MenuItem>
+                <MenuItem on:click={() => addAuthConfig(RestAuthType.BEARER)}>
+                  Bearer
+                </MenuItem>
+                <MenuItem on:click={() => addAuthConfig(RestAuthType.OAUTH2)}>
+                  OAuth2 (Client credentials)
+                </MenuItem>
+                {#if isSharePointDatasource}
+                  <MenuItem on:click={startSharePointDelegatedOAuth}>
+                    Delegated auth
+                  </MenuItem>
+                {/if}
+              </ActionMenu>
             </div>
           {/if}
         </Layout>

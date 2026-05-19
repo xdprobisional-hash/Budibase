@@ -1,8 +1,8 @@
 import { DerivedBudiStore } from "../BudiStore"
 import {
+  AgentKnowledgeSourceType,
   Datasource,
   OAuth2RestAuthConfig,
-  isOAuth2ClientCredentialsAuthConfig,
 } from "@budibase/types"
 import { derived, Writable } from "svelte/store"
 import { datasources, getRestTemplateIdentifier } from "../builder/datasources"
@@ -11,8 +11,7 @@ interface KnowledgeConnection {
   _id: string
   datasourceId: string
   authConfigId: string
-  sourceType: "sharepoint"
-  authType: "client_credentials"
+  sourceType: AgentKnowledgeSourceType
   datasourceName: string
   authConfigName: string
 }
@@ -38,15 +37,17 @@ class KnowledgeConnectionsStore extends DerivedBudiStore<
           const authConfigs = (datasource.config?.authConfigs ||
             []) as OAuth2RestAuthConfig[]
           return authConfigs
-            .filter(config => isOAuth2ClientCredentialsAuthConfig(config))
+            .filter(
+              config =>
+                config.type === "oauth2" || config.type === "delegated_oauth"
+            )
             .map(config => ({
               _id: `${datasource._id}:${config._id}`,
               datasourceId: datasource._id!,
               authConfigId: config._id,
-              sourceType: "sharepoint" as const,
-              authType: "client_credentials" as const,
-              datasourceName: datasource.name || "Datasource",
-              authConfigName: config.name || "OAuth2 config",
+              sourceType: AgentKnowledgeSourceType.SHAREPOINT,
+              datasourceName: datasource.name || "Unknown Datasource",
+              authConfigName: config.name || "Unknown Auth Config",
             }))
         })
         return { connections }

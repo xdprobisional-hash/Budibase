@@ -185,3 +185,7 @@ export const generateWorkspaceFavouriteID = () => {
 export const generateKnowledgeBaseID = () => {
   return `${DocumentType.KNOWLEDGE_BASE}${SEPARATOR}${newid()}`
 }
+
+export const generateDelegatedOAuthCredentialID = (authConfigId: string) => {
+  return `oauth_delegated_credential_${authConfigId}`
+}

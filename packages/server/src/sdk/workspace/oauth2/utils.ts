@@ -2,34 +2,90 @@ import {
   cache,
   context,
   docIds,
+  env,
   HTTPError,
   utils as coreUtils,
 } from "@budibase/backend-core"
 import {
   OAuth2CredentialsMethod,
   OAuth2GrantType,
+  RestAuthType,
   type Document,
 } from "@budibase/types"
 import { type RequestInit } from "node-fetch"
 import { get } from "."
 import { processEnvironmentVariable } from "../../utils"
+import { getDelegatedOAuthCredential } from "../ai/knowledgeSources/sharepoint/credentials"
 
 interface OAuth2LogDocument extends Document {
   lastUsage: number
 }
 
-const { DocWritethrough } = cache.docWritethrough
-
-async function fetchToken(config: {
+interface OAuth2ClientCredentialsTokenRequestConfig {
+  _id?: string
+  type?: RestAuthType.OAUTH2
   url: string
   clientId: string
   clientSecret: string
   method: OAuth2CredentialsMethod
-  grantType: OAuth2GrantType
+  grantType?: OAuth2GrantType
   scope?: string
   audience?: string
-}) {
+}
+
+interface DelegatedOAuthTokenRequestConfig {
+  _id: string
+  type: RestAuthType.DELEGATED_OAUTH
+  scope?: string
+  audience?: string
+}
+
+type OAuth2TokenRequestConfig =
+  | OAuth2ClientCredentialsTokenRequestConfig
+  | DelegatedOAuthTokenRequestConfig
+
+const { DocWritethrough } = cache.docWritethrough
+
+async function fetchToken(config: OAuth2TokenRequestConfig) {
   config = await processEnvironmentVariable(config)
+  if (config.type === RestAuthType.DELEGATED_OAUTH) {
+    const tenantId = env.MICROSOFT_TENANT_ID || "common"
+    const clientId = env.MICROSOFT_CLIENT_ID
+    const clientSecret = env.MICROSOFT_CLIENT_SECRET
+    if (!clientId || !clientSecret) {
+      throw new Error("No Microsoft datasource configuration found")
+    }
+    if (!config._id) {
+      throw new Error(
+        "OAuth2 delegated config is missing connection context. Reconnect Microsoft account."
+      )
+    }
+    const credential = await getDelegatedOAuthCredential(config._id)
+    if (!credential?.refreshToken) {
+      throw new Error(
+        "OAuth2 delegated config is missing refresh token. Reconnect Microsoft account."
+      )
+    }
+    const fetchConfig: RequestInit = {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/x-www-form-urlencoded",
+      },
+      body: new URLSearchParams({
+        grant_type: "refresh_token",
+        refresh_token: credential.refreshToken,
+        client_id: clientId,
+        client_secret: clientSecret,
+        ...(config.scope ? { scope: config.scope } : {}),
+        ...(config.audience ? { audience: config.audience } : {}),
+      }),
+      redirect: "follow",
+    }
+    return fetch(
+      `https://login.microsoftonline.com/${tenantId}/oauth2/v2.0/token`,
+      fetchConfig
+    )
+  }
 
   const fetchConfig: RequestInit = {
     method: "POST",
@@ -37,14 +93,13 @@ async function fetchToken(config: {
       "Content-Type": "application/x-www-form-urlencoded",
     },
     body: new URLSearchParams({
-      grant_type: "client_credentials",
+      grant_type: config.grantType || OAuth2GrantType.CLIENT_CREDENTIALS,
     }),
   }
 
-  const bodyParams: Record<string, string> = {
-    grant_type: config.grantType,
-  }
-
+  const bodyParams = new URLSearchParams({
+    grant_type: config.grantType || OAuth2GrantType.CLIENT_CREDENTIALS,
+  })
   if (config.method === OAuth2CredentialsMethod.HEADER) {
     fetchConfig.headers = {
       "Content-Type": "application/x-www-form-urlencoded",
@@ -54,18 +109,20 @@ async function fetchToken(config: {
       ).toString("base64")}`,
     }
   } else {
-    bodyParams["client_id"] = config.clientId
-    bodyParams["client_secret"] = config.clientSecret
+    bodyParams.set("client_id", config.clientId)
+    bodyParams.set("client_secret", config.clientSecret)
   }
+
   if (config.scope) {
-    bodyParams.scope = config.scope
+    bodyParams.set("scope", config.scope)
   }
   if (config.audience) {
-    bodyParams.audience = config.audience
+    bodyParams.set("audience", config.audience)
   }
-  fetchConfig.body = new URLSearchParams(bodyParams)
 
+  fetchConfig.body = bodyParams
   const resp = await coreUtils.fetchWithBlacklist(config.url, fetchConfig)
+
   return resp
 }
 
@@ -79,15 +136,9 @@ const trackUsage = async (id: string) => {
   })
 }
 
-async function fetchAndParseToken(config: {
-  url: string
-  clientId: string
-  clientSecret: string
-  method: OAuth2CredentialsMethod
-  grantType: OAuth2GrantType
-  scope?: string
-  audience?: string
-}): Promise<{ value: string; ttl: number }> {
+async function fetchAndParseToken(
+  config: OAuth2TokenRequestConfig
+): Promise<{ value: string; ttl: number }> {
   const resp = await fetchToken(config)
   const jsonResponse = await resp.json()
   if (!resp.ok) {
@@ -116,41 +167,28 @@ export async function getToken(id: string) {
 }
 
 export async function getTokenFromConfig(
-  cacheKey: string,
-  config: {
-    url: string
-    clientId: string
-    clientSecret: string
-    method: OAuth2CredentialsMethod
-    grantType: OAuth2GrantType
-    scope?: string
-    audience?: string
-  }
+  config: OAuth2TokenRequestConfig
 ): Promise<string> {
+  const resolvedCacheKey = config._id
+  if (!resolvedCacheKey) {
+    throw new Error("OAuth2 config is missing cache identity.")
+  }
   return cache.withCacheWithDynamicTTL(
-    cache.CacheKey.OAUTH2_TOKEN(cacheKey),
+    cache.CacheKey.OAUTH2_TOKEN(resolvedCacheKey),
     () => fetchAndParseToken(config)
   )
 }
 
-export async function validateConfig(config: {
-  url: string
-  clientId: string
-  clientSecret: string
-  method: OAuth2CredentialsMethod
-  grantType: OAuth2GrantType
-  scope?: string
-  audience?: string
-}): Promise<{ valid: boolean; message?: string }> {
+export async function validateConfig(
+  config: OAuth2TokenRequestConfig
+): Promise<{ valid: boolean; message?: string }> {
   try {
     const resp = await fetchToken(config)
-
     const jsonResponse = await resp.json()
     if (!resp.ok) {
       const message = jsonResponse.error_description ?? resp.statusText
       return { valid: false, message }
     }
-
     return { valid: true }
   } catch (e: any) {
     return { valid: false, message: e.message }

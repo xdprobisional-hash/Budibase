@@ -1,6 +1,16 @@
-import { blacklist, cache, setEnv as setCoreEnv } from "@budibase/backend-core"
+import {
+  blacklist,
+  cache,
+  setEnv as setCoreEnv,
+  withEnv,
+} from "@budibase/backend-core"
 import { generator, utils as testUtils } from "@budibase/backend-core/tests"
-import { OAuth2CredentialsMethod, OAuth2GrantType } from "@budibase/types"
+import {
+  OAuth2CredentialsMethod,
+  OAuth2GrantType,
+  RestAuthType,
+} from "@budibase/types"
+import nock from "nock"
 import path from "path"
 import { GenericContainer, Wait } from "testcontainers"
 import tk from "timekeeper"
@@ -8,7 +18,12 @@ import sdk from "../../.."
 import { startContainer } from "../../../../integrations/tests/utils"
 import { KEYCLOAK_IMAGE } from "../../../../integrations/tests/utils/images"
 import TestConfiguration from "../../../../tests/utilities/TestConfiguration"
-import { getToken, validateConfig } from "../utils"
+import { getToken, getTokenFromConfig, validateConfig } from "../utils"
+import * as sharePointCredentials from "../../ai/knowledgeSources/sharepoint/credentials"
+
+jest.mock("../../ai/knowledgeSources/sharepoint/credentials", () => ({
+  getDelegatedOAuthCredential: jest.fn(),
+}))
 
 const config = new TestConfiguration()
 
@@ -310,6 +325,50 @@ describe("oauth2 utils", () => {
           })
         }
       })
+    })
+  })
+
+  describe("delegated oauth", () => {
+    it("uses refresh_token grant for delegated OAuth token refresh", async () => {
+      const getDelegatedOAuthCredential = jest.mocked(
+        sharePointCredentials.getDelegatedOAuthCredential
+      )
+      getDelegatedOAuthCredential.mockResolvedValue({
+        refreshToken: "refresh-token",
+      } as any)
+      const tokenScope = nock("https://login.microsoftonline.com")
+        .post("/common/oauth2/v2.0/token", (body: any) => {
+          const params = new URLSearchParams(body)
+          return (
+            params.get("grant_type") === "refresh_token" &&
+            params.get("refresh_token") === "refresh-token"
+          )
+        })
+        .reply(200, {
+          access_token: "access-token",
+          token_type: "Bearer",
+          expires_in: 3600,
+        })
+
+      await config.doInContext(config.devWorkspaceId, () =>
+        withEnv(
+          {
+            MICROSOFT_CLIENT_ID: "client-id",
+            MICROSOFT_CLIENT_SECRET: "client-secret",
+            MICROSOFT_TENANT_ID: "common",
+          },
+          () =>
+            getTokenFromConfig({
+              _id: "datasource_1_auth_1",
+              type: RestAuthType.DELEGATED_OAUTH,
+            })
+        )
+      )
+
+      expect(getDelegatedOAuthCredential).toHaveBeenCalledWith(
+        "datasource_1_auth_1"
+      )
+      expect(tokenScope.isDone()).toBe(true)
     })
   })
 })

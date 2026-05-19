@@ -1,5 +1,6 @@
 import { cache, configs, constants, env, utils } from "@budibase/backend-core"
 import { DatasourceAuthCookie, UserCtx } from "@budibase/types"
+import { upsertDelegatedSharePointAuthConfig } from "../../../sdk/workspace/ai/knowledgeSources/sharepoint/authConfig"
 
 const DEFAULT_SCOPE = env.RAG_SHAREPOINT_DEFAULT_SCOPE
 const STATE_CACHE_TTL_SECONDS = 600
@@ -13,6 +14,13 @@ export const calculateBufferedTokenExpiry = (expiresInSeconds: number) => {
     0
   )
   return Date.now() + bufferedTtlSeconds * 1000
+}
+
+interface SharePointOAuthState {
+  appId: string
+  provider: string
+  datasourceId: string
+  authConfigId?: string
 }
 
 const getMicrosoftConfig = () => {
@@ -36,28 +44,38 @@ const appendQueryParam = (path: string, key: string, value: string) => {
 
 export async function startSharePointAuth(ctx: UserCtx<void, void>) {
   const appId = String(ctx.query.appId || "").trim()
+  const datasourceId = String(ctx.query.datasourceId || "").trim()
+  const authConfigId = String(ctx.query.authConfigId || "").trim()
   const returnPath =
     typeof ctx.query.returnPath === "string" ? ctx.query.returnPath : undefined
 
   if (!appId) {
     ctx.throw(400, "appId query param not present.")
   }
+  if (!datasourceId) {
+    ctx.throw(400, "datasourceId query param not present.")
+  }
   console.log("Starting SharePoint OAuth flow", {
     appId,
+    datasourceId,
+    hasAuthConfigId: !!authConfigId,
     hasReturnPath: !!returnPath,
   })
 
   const { clientId, tenantId } = getMicrosoftConfig()
   const platformUrl = await configs.getPlatformUrl({ tenantAware: false })
-  const callbackUrl = `${platformUrl}/api/agent/knowledge-sources/sharepoint/callback`
+  const callbackUrl = `${platformUrl}/api/datasource/sharepoint/callback`
 
   const state = utils.newid()
+  const stateCacheKey = `datasource:${MICROSOFT_PROVIDER}:state:${state}`
   await cache.store(
-    `datasource:${MICROSOFT_PROVIDER}:state:${state}`,
+    stateCacheKey,
     {
       appId,
+      datasourceId,
+      authConfigId,
       provider: MICROSOFT_PROVIDER,
-    },
+    } satisfies SharePointOAuthState,
     STATE_CACHE_TTL_SECONDS
   )
 
@@ -95,20 +113,18 @@ export async function completeSharePointAuth(ctx: UserCtx<void, void>) {
   if (!state) {
     throw new Error("Microsoft OAuth callback is missing state")
   }
-  const statePayload = (await cache.get(
-    `datasource:${MICROSOFT_PROVIDER}:state:${state}`
-  )) as { appId?: string; provider?: string }
-  await cache.destroy(`datasource:${MICROSOFT_PROVIDER}:state:${state}`)
-  const stateAppId =
-    typeof statePayload?.appId === "string" ? statePayload.appId.trim() : ""
+
+  const stateCacheKey = `datasource:${MICROSOFT_PROVIDER}:state:${state}`
+  const statePayload = (await cache.get(stateCacheKey)) as SharePointOAuthState
+  await cache.destroy(stateCacheKey)
   if (
     !statePayload ||
-    !stateAppId ||
-    statePayload.provider !== MICROSOFT_PROVIDER
+    statePayload.provider !== MICROSOFT_PROVIDER ||
+    !statePayload.datasourceId
   ) {
     throw new Error("Microsoft OAuth state is invalid or expired")
   }
-  const appId = stateAppId
+  const appId = statePayload.appId
 
   const oauthError = String(ctx.query.error || "").trim()
   if (oauthError) {
@@ -130,7 +146,7 @@ export async function completeSharePointAuth(ctx: UserCtx<void, void>) {
 
   const { clientId, clientSecret, tenantId } = getMicrosoftConfig()
   const platformUrl = await configs.getPlatformUrl({ tenantAware: false })
-  const callbackUrl = `${platformUrl}/api/agent/knowledge-sources/sharepoint/callback`
+  const callbackUrl = `${platformUrl}/api/datasource/sharepoint/callback`
   const tokenEndpoint = `https://login.microsoftonline.com/${tenantId}/oauth2/v2.0/token`
 
   const tokenResponse = await fetch(tokenEndpoint, {
@@ -202,19 +218,28 @@ export async function completeSharePointAuth(ctx: UserCtx<void, void>) {
       error,
     })
   }
-  // TODO(rag/sharepoint/reuse-api-credentials):
-  // Persist delegated OAuth credentials onto datasource OAuth2 auth configs
-  // (datasourceId/authConfigId), reusing existing credentials by account where
-  // appropriate. This replaces all legacy AgentKnowledgeSourceConnection usage.
+
+  const { reusedExistingConnection } =
+    await upsertDelegatedSharePointAuthConfig(
+      appId,
+      statePayload.datasourceId,
+      statePayload.authConfigId,
+      {
+        account,
+        accessToken,
+        refreshToken,
+        tokenType,
+        expiresAt: calculateBufferedTokenExpiry(expiresIn),
+      }
+    )
   console.log("SharePoint delegated OAuth callback received", {
     appId,
+    datasourceId: statePayload.datasourceId,
     account,
     hasAccessToken: !!accessToken,
     hasRefreshToken: !!refreshToken,
     tokenEndpoint,
-    expiresAt: calculateBufferedTokenExpiry(expiresIn),
   })
-  const reusedExistingConnection = false
   console.log("Completed SharePoint OAuth flow", {
     appId,
     connected: true,
@@ -225,8 +250,13 @@ export async function completeSharePointAuth(ctx: UserCtx<void, void>) {
   const returnPath =
     authStateCookie?.returnPath || `/builder/workspace/${appId}`
   const withConnected = appendQueryParam(returnPath, "microsoft_connected", "1")
+  const withDatasourceId = appendQueryParam(
+    withConnected,
+    "microsoft_datasource_id",
+    statePayload.datasourceId
+  )
   const finalPath = reusedExistingConnection
-    ? appendQueryParam(withConnected, "microsoft_connection_reused", "1")
-    : withConnected
+    ? appendQueryParam(withDatasourceId, "microsoft_connection_reused", "1")
+    : withDatasourceId
   ctx.redirect(finalPath)
 }
