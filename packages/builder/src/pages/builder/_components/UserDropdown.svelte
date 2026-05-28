@@ -33,16 +33,16 @@
 </script>
 
 <ActionMenu {align}>
-  <svelte:fragment slot="control" let:open>
+  {#snippet control(menuOpen)}
     {#if $$slots.default}
-      <slot {open} />
+      <slot open={menuOpen} />
     {:else}
       <div class="user-dropdown">
         <UserAvatar size="M" user={$auth.user} showTooltip={false} />
         <Icon size="L" name="caret-down" />
       </div>
     {/if}
-  </svelte:fragment>
+  {/snippet}
 
   <MenuItem icon="user-gear" on:click={() => profileModal.show()}>
     My profile
