@@ -1,7 +1,16 @@
 <script>
   import NavItemConfiguration from "./NavItemConfiguration.svelte"
   import { get } from "svelte/store"
+  import { getContext } from "svelte"
   import Panel from "@/components/design/Panel.svelte"
+
+  const togglePropertiesPanel = getContext("togglePropertiesPanel")
+  const propertiesPanelPinned = getContext("propertiesPanelPinned")
+  const isPanelPopped = getContext("isPanelPopped")
+  const popInPanel = getContext("popInPanel")
+  const popOutDetachedPanel = getContext("popOutDetachedPanel")
+  $: closeTooltip = $propertiesPanelPinned ? "Collapse panel" : "Pin panel"
+  $: isPopped = !!isPanelPopped && !!$isPanelPopped
   import {
     Toggle,
     DetailSummary,
@@ -78,6 +87,10 @@
       notifications.error("Error updating navigation settings")
     }
   }
+
+  const handlePopOut = () => {
+    popOutDetachedPanel?.("properties")
+  }
 </script>
 
 <Panel
@@ -85,6 +98,16 @@
   icon={$selectedScreen?.showNavigation ? "eye" : "eye-slash"}
   borderLeft
   wide
+  showCloseButton={!!togglePropertiesPanel}
+  closeButtonIcon="sidebar-simple"
+  closeButtonTooltip={closeTooltip}
+  onClickCloseButton={togglePropertiesPanel}
+  showPopOutButton={true}
+  popOutButtonIcon={isPopped ? "arrow-square-in" : "arrow-square-out"}
+  popOutButtonTooltip={isPopped
+    ? "Pop back into panel"
+    : "Pop out to new window"}
+  onClickPopOutButton={isPopped ? popInPanel : handlePopOut}
 >
   <DetailSummary name="General" initiallyShow collapsible={false}>
     <PropertyControl

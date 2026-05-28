@@ -7,15 +7,20 @@
   export let showAddButton: boolean | undefined = false
   export let showBackButton: boolean | undefined = false
   export let showCloseButton: boolean | undefined = false
+  export let showPopOutButton: boolean | undefined = false
   export let onClickAddButton: () => void = () => {}
   export let onClickBackButton: () => void = () => {}
   export let onClickCloseButton: () => void = () => {}
+  export let onClickPopOutButton: () => void = () => {}
   export let borderLeft: boolean | undefined = false
   export let borderRight: boolean | undefined = false
   export let borderBottomHeader: boolean | undefined = true
   export let wide: boolean | undefined = false
   export let extraWide: boolean | undefined = false
   export let closeButtonIcon: string | undefined = "Close"
+  export let closeButtonTooltip: string | undefined = undefined
+  export let popOutButtonIcon: string | undefined = "arrow-square-out"
+  export let popOutButtonTooltip: string | undefined = "Pop out to new window"
   export let noHeaderBorder: boolean | undefined = false
   export let titleCSS: boolean | undefined = true
   export let customWidth: number | undefined = undefined
@@ -80,8 +85,32 @@
           <Icon name="plus" />
         </div>
       {/if}
+      {#if showPopOutButton}
+        <span class="icon-button">
+          <Icon
+            name={popOutButtonIcon}
+            hoverable
+            tooltip={popOutButtonTooltip}
+            tooltipPosition={TooltipPosition.Left}
+            tooltipType={TooltipType.Info}
+            on:click={onClickPopOutButton}
+          />
+        </span>
+      {/if}
       {#if showCloseButton}
-        <Icon name={closeButtonIcon} hoverable on:click={onClickCloseButton} />
+        <span
+          class="icon-button"
+          class:icon-rotated-close={closeButtonIcon === "Close"}
+        >
+          <Icon
+            name={closeButtonIcon}
+            hoverable
+            tooltip={closeButtonTooltip}
+            tooltipPosition={TooltipPosition.Left}
+            tooltipType={TooltipType.Info}
+            on:click={onClickCloseButton}
+          />
+        </span>
       {/if}
     </div>
   {/if}
@@ -193,5 +222,19 @@
   }
   .title {
     display: flex;
+  }
+
+  /* Mirror the close button icon horizontally. */
+  .icon-rotated-close {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    transform: scaleX(-1);
+  }
+
+  .icon-button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
   }
 </style>

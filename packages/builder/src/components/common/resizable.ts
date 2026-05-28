@@ -8,6 +8,7 @@ interface ResizeActionsConfig {
   clientDimension: "clientWidth" | "clientHeight"
   directionMultiplier?: 1 | -1
   initialValue?: number
+  getMaxValue?: () => number
   setValue?: (value: number) => void
   onResizeStart?: () => void
 }
@@ -18,6 +19,7 @@ const getResizeActions = ({
   clientDimension: elementProperty,
   directionMultiplier = 1,
   initialValue,
+  getMaxValue,
   setValue = noop,
   onResizeStart = noop,
 }: ResizeActionsConfig) => {
@@ -46,8 +48,11 @@ const getResizeActions = ({
       e.preventDefault()
       if (!element || startProperty == null || startPosition == null) return
 
+      // Apply direction multiplier so right-side panels can shrink when dragging left
       const change = (e[mouseCoordinate] - startPosition) * directionMultiplier
-      const newValue = startProperty + change
+      const rawValue = startProperty + change
+      const maxValue = getMaxValue ? getMaxValue() : Infinity
+      const newValue = Math.min(maxValue, rawValue)
       element.style[elementDimension] = `${newValue}px`
     }
 
@@ -159,8 +164,18 @@ export const getHorizontalResizeActions = (
   initialValue?: number,
   setValue?: (value: number) => void,
   onResizeStart?: () => void,
+  // Backwards-compatible fourth parameter: either getMaxValue (function) or panelPosition (string)
+  getMaxValueOrPanelPosition?: (() => number) | "left" | "right",
   panelPosition: "left" | "right" = "left"
 ) => {
+  let getMaxValue: (() => number) | undefined
+  // If caller passed panelPosition as the 4th arg (old signature), handle it
+  if (typeof getMaxValueOrPanelPosition === "string") {
+    panelPosition = getMaxValueOrPanelPosition
+  } else if (typeof getMaxValueOrPanelPosition === "function") {
+    getMaxValue = getMaxValueOrPanelPosition
+  }
+
   return getResizeActions({
     elementDimension: "width",
     mouseCoordinate: "pageX",
@@ -169,5 +184,6 @@ export const getHorizontalResizeActions = (
     initialValue,
     setValue,
     onResizeStart,
+    getMaxValue,
   })
 }

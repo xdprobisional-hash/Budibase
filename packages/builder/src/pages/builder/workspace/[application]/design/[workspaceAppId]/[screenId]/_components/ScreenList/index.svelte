@@ -2,18 +2,34 @@
   import NavHeader from "@/components/common/NavHeader.svelte"
   import { getVerticalResizeActions } from "@/components/common/resizable"
   import { workspaceAppStore } from "@/stores/builder/workspaceApps"
-  import { Layout } from "@budibase/bbui"
-  import { type Screen } from "@budibase/types"
+  import { Layout, Icon, TooltipPosition, TooltipType } from "@budibase/bbui"
   import NewScreenModal from "../../../../_components/NewScreen/index.svelte"
+  import type { Writable } from "svelte/store"
+  import type { Screen } from "@budibase/types"
   import ScreenNavItem from "./ScreenNavItem.svelte"
+  import { getContext, onMount } from "svelte"
+  import { isDetachedPanel, notifyParent } from "@/helpers/detachedPanelBridge"
+
+  const toggleScreenPanel = getContext<() => void>("toggleScreenPanel")
+  const screenPanelPinned = getContext<Writable<boolean>>("screenPanelPinned")
+  $: collapseTooltip = $screenPanelPinned ? "Collapse panel" : "Pin panel"
+
+  const detachedPanels = getContext<Writable<Set<string>>>("detachedPanels")
+  const popOutDetachedPanel = getContext<(_panel: string) => void>(
+    "popOutDetachedPanel"
+  )
+  const popInDetachedPanel =
+    getContext<(_panel: string) => void>("popInDetachedPanel")
+  $: screensIsPopped = detachedPanels ? $detachedPanels.has("screens") : false
 
   const [resizable, resizableHandle] = getVerticalResizeActions()
 
   let searching = false
   let searchValue = ""
-  let screensContainer: HTMLDivElement
+  let screensContainer!: HTMLDivElement
   let scrolling = false
   let newScreenModal: NewScreenModal
+  const OPEN_NEW_SCREEN_MODAL_EVENT = "open-new-screen-modal"
 
   $: allScreens = $workspaceAppStore.selectedWorkspaceApp?.screens || []
   $: filteredScreens = getFilteredScreens(allScreens, searchValue)
@@ -37,9 +53,35 @@
     })
   }
 
-  const handleScroll = (e: any) => {
-    scrolling = e.target.scrollTop !== 0
+  const handleScroll = (e: Event) => {
+    const target = e.target as HTMLElement
+    scrolling = target.scrollTop !== 0
   }
+
+  const handleAddScreen = () => {
+    if (isDetachedPanel()) {
+      notifyParent({ type: "TOGGLE_ADD_SCREEN" })
+      return
+    }
+    newScreenModal?.open?.()
+  }
+
+  const handleOpenNewScreenModal = () => {
+    newScreenModal?.open?.()
+  }
+
+  onMount(() => {
+    window.addEventListener(
+      OPEN_NEW_SCREEN_MODAL_EVENT,
+      handleOpenNewScreenModal
+    )
+    return () => {
+      window.removeEventListener(
+        OPEN_NEW_SCREEN_MODAL_EVENT,
+        handleOpenNewScreenModal
+      )
+    }
+  })
 </script>
 
 <div class="screens" class:searching use:resizable>
@@ -49,8 +91,42 @@
       placeholder="Search for screens"
       bind:value={searchValue}
       bind:search={searching}
-      onAdd={() => newScreenModal.open()}
-    />
+      onAdd={handleAddScreen}
+    >
+      <div slot="right" class="header-actions">
+        <button
+          class="icon-btn"
+          on:click={() =>
+            screensIsPopped
+              ? popInDetachedPanel?.("screens")
+              : popOutDetachedPanel?.("screens")}
+          title={screensIsPopped
+            ? "Pop back into panel"
+            : "Pop out to new window"}
+        >
+          <Icon
+            name={screensIsPopped ? "arrow-square-in" : "arrow-square-out"}
+            size="M"
+            hoverable
+            tooltip={screensIsPopped
+              ? "Pop back into panel"
+              : "Pop out to new window"}
+            tooltipPosition={TooltipPosition.Left}
+            tooltipType={TooltipType.Info}
+          />
+        </button>
+        <button class="collapse-btn" on:click={toggleScreenPanel}>
+          <Icon
+            name="sidebar-simple"
+            size="M"
+            hoverable
+            tooltip={collapseTooltip}
+            tooltipPosition={TooltipPosition.Left}
+            tooltipType={TooltipType.Info}
+          />
+        </button>
+      </div>
+    </NavHeader>
   </div>
   <div on:scroll={handleScroll} bind:this={screensContainer} class="content">
     {#if filteredScreens?.length}
@@ -77,6 +153,33 @@
 <NewScreenModal bind:this={newScreenModal} {workspaceAppId} />
 
 <style>
+  .header-actions {
+    display: flex;
+    align-items: center;
+    gap: var(--spacing-s);
+  }
+  .icon-btn,
+  .collapse-btn {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 32px;
+    height: 32px;
+    border: none;
+    background: transparent;
+    cursor: pointer;
+    border-radius: 4px;
+    color: var(--spectrum-global-color-gray-700);
+    padding: 0;
+    margin: 0;
+    line-height: 1;
+    vertical-align: middle;
+    transition: background 130ms ease-out;
+  }
+  .icon-btn:hover,
+  .collapse-btn:hover {
+    background: var(--spectrum-global-color-gray-200);
+  }
   .screens {
     display: flex;
     flex-direction: column;
