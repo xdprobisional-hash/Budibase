@@ -14,6 +14,7 @@ describe("validation constraints", () => {
         "regex",
         "notRegex",
         "url",
+        "email",
       ],
     ],
     ["number", ["required", "maxValue", "minValue", "equal", "notEqual"]],
@@ -47,6 +48,18 @@ describe("validation constraints", () => {
     )
     expect(urlConstraints.map(constraint => constraint.value)).toContain("url")
   })
+
+  it("includes an email rule for text and email fields", () => {
+    const stringConstraints = getConstraintsForType("string")
+    const emailConstraints = getConstraintsForType("email")
+
+    expect(stringConstraints.map(constraint => constraint.value)).toContain(
+      "email"
+    )
+    expect(emailConstraints.map(constraint => constraint.value)).toContain(
+      "email"
+    )
+  })
 })
 
 describe("defaultErrorForConstraint", () => {
@@ -58,6 +71,7 @@ describe("defaultErrorForConstraint", () => {
 
   it.each([
     ["url", null, "Must be a valid URL"],
+    ["email", null, "Must be a valid email address"],
     ["minLength", 5, "Must be at least 5 characters"],
     ["maxLength", 10, "Must be at most 10 characters"],
     ["minValue", 5, "Must be at least 5"],
