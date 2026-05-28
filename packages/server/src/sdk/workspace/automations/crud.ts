@@ -159,7 +159,19 @@ export async function update(automation: Automation) {
     oldAuto: oldAutomation,
     newAuto: automation,
   })
-  const response = await db.put(automation)
+
+  let response: { rev: string; id: string }
+  try {
+    response = await db.put(automation)
+  } catch (err: any) {
+    if (err?.statusCode === 409 || err?.status === 409) {
+      throw new HTTPError(
+        "This automation was modified by another user. Refresh and try again.",
+        409
+      )
+    }
+    throw err
+  }
   automation._rev = response.rev
 
   const oldAutoTrigger =
